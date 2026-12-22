@@ -106,12 +106,12 @@ select:disabled { opacity: .55; }
 .player-card { position: relative; min-height: 550px; display: flex; flex-direction: column; align-items: center; overflow: hidden; padding: 25px 35px 22px; }
 .player-topline { width: 100%; display: flex; align-items: center; justify-content: space-between; }
 .track-position { color: #77766f; font-size: 8px; }
-.now-playing { width: min(100%, 450px); text-align: center; }
+.now-playing { width: min(100%, 450px); min-height: 0; flex: 1; display: flex; flex-direction: column; text-align: center; }
 .track-state { margin: 0 0 7px; color: var(--accent); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
 .now-playing h2 { margin-bottom: 0; font-family: var(--serif); font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
-.answer-stage { position: relative; width: 100%; height: 170px; display: grid; place-items: center; margin-top: 14px; }
+.answer-stage { position: relative; width: 100%; min-height: 170px; flex: 1; display: grid; place-items: center; margin-top: 14px; }
 .answer-placeholder, .answer { grid-area: 1 / 1; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-.answer-placeholder { flex-direction: column; gap: 0; }
+.answer-placeholder { display: grid; grid-template-rows: auto auto minmax(0, 1fr); justify-items: center; align-items: center; gap: 0; }
 .question-mark { color: var(--purple); font-family: var(--serif); font-size: clamp(72px, 12vw, 112px); font-style: italic; line-height: .82; }
 .answer-placeholder .track-state { margin: 0 0 4px; }
 .answer-placeholder h2 { margin: 0; font-family: var(--serif); font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
@@ -159,7 +159,7 @@ select:disabled { opacity: .55; }
   .round-meta { display: inline-flex; vertical-align: top; width: 48%; margin-bottom: 8px; }
   .sidebar-footnote { margin-top: 10px; padding-top: 4px; }
   .player-card { min-height: 490px; padding: 21px 19px 17px; }
-  .answer-stage { height: 150px; }
+  .answer-stage { min-height: 150px; }
 }
 
 @media (max-width: 420px) {
