@@ -31,9 +31,12 @@ const elements = {
   answer: document.querySelector('#answer'),
   answerTitle: document.querySelector('#answer-title'),
   answerArtist: document.querySelector('#answer-artist'),
-  progressFill: document.querySelector('#progress-fill'),
+  seekSlider: document.querySelector('#seek-slider'),
   elapsedTime: document.querySelector('#elapsed-time'),
   durationTime: document.querySelector('#duration-time'),
+  transportControls: document.querySelector('#transport-controls'),
+  pauseButton: document.querySelector('#pause-button'),
+  restartButton: document.querySelector('#restart-button'),
   startButton: document.querySelector('#start-button'),
   revealButton: document.querySelector('#reveal-button'),
   playerMessage: document.querySelector('#player-message'),
@@ -60,6 +63,8 @@ let lastTrackPosition = 0;
 let lastTrackDuration = 0;
 let lastPlaybackObservationAt = 0;
 let trackIsPlaying = false;
+let isSeeking = false;
+let isSeekPending = false;
 
 elements.redirectUri.textContent = redirectUri;
 elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
@@ -67,6 +72,11 @@ elements.connectForm.addEventListener('submit', connectToSpotify);
 elements.copyRedirect.addEventListener('click', copyRedirectUri);
 elements.playlistSelect.addEventListener('change', selectPlaylist);
 elements.startButton.addEventListener('click', startNextSong);
+elements.pauseButton.addEventListener('click', toggleCurrentTrack);
+elements.restartButton.addEventListener('click', restartCurrentTrack);
+elements.seekSlider.addEventListener('input', previewSeekPosition);
+elements.seekSlider.addEventListener('change', seekToSelectedPosition);
+elements.seekSlider.addEventListener('blur', cancelSeekPreview);
 elements.revealButton.addEventListener('click', revealAnswer);
 elements.signOut.addEventListener('click', disconnectSpotify);
 
@@ -317,6 +327,10 @@ async function selectPlaylist() {
     shuffledTracks = shuffle(tracks);
     nextTrackIndex = 0;
     currentTrack = null;
+    hasSeenCurrentTrack = false;
+    lastTrackPosition = 0;
+    lastTrackDuration = 0;
+    trackIsPlaying = false;
     trackEnded = false;
     resetPlayerPresentation();
     setPlayerMessage('Playlist shuffled. Start the first track when you’re ready.');
@@ -366,6 +380,7 @@ function updateRoundUi() {
   const remaining = Math.max(0, total - nextTrackIndex);
   const playerReady = Boolean(playerDeviceId);
   setText(elements.roundCount, total ? `${nextTrackIndex} / ${total} played` : '—');
+  updateTransportControls();
   elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
 
   if (!currentPlaylist) {
@@ -469,6 +484,120 @@ function setDeviceStatus(message, isReady) {
   elements.deviceStatus.classList.toggle('is-ready', isReady);
 }
 
+function updateTransportControls() {
+  const hasTrack = Boolean(currentTrack);
+  elements.transportControls.classList.toggle('hidden', !hasTrack);
+  elements.pauseButton.disabled = !hasTrack || trackEnded || isFinishingTrack || isStartingTrack || isSeekPending || !player;
+  elements.pauseButton.textContent = trackIsPlaying ? 'Pause' : 'Resume';
+  elements.pauseButton.setAttribute('aria-label', trackIsPlaying ? 'Pause current song' : 'Resume current song');
+  elements.restartButton.disabled = !hasTrack || isStartingTrack || isFinishingTrack || isSeekPending || !player;
+  elements.seekSlider.disabled = !hasTrack || !player || !lastTrackDuration || isStartingTrack || isSeekPending || isFinishingTrack || trackEnded;
+  elements.seekSlider.max = String(lastTrackDuration);
+}
+
+async function toggleCurrentTrack() {
+  if (!currentTrack || !player || trackEnded || isFinishingTrack || isStartingTrack) return;
+  const wasPlaying = trackIsPlaying;
+  elements.pauseButton.disabled = true;
+  try {
+    await player.togglePlay();
+    trackIsPlaying = !wasPlaying;
+    lastPlaybackObservationAt = Date.now();
+    elements.record.classList.toggle('is-spinning', trackIsPlaying);
+    if (trackIsPlaying) startProgressPolling();
+    updateTransportControls();
+    setPlayerMessage(trackIsPlaying ? 'Song resumed. Make your guess before revealing the answer.' : 'Song paused. Resume whenever you’re ready.');
+  } catch (error) {
+    trackIsPlaying = wasPlaying;
+    updateTransportControls();
+    setPlayerMessage(`Could not ${wasPlaying ? 'pause' : 'resume'} the song: ${error.message}`);
+  }
+}
+
+function previewSeekPosition() {
+  if (!currentTrack || !lastTrackDuration) return;
+  isSeeking = true;
+  const position = Number(elements.seekSlider.value);
+  elements.seekSlider.style.setProperty('--seek-progress', `${(position / lastTrackDuration) * 100}%`);
+  elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(position)} of ${formatTime(lastTrackDuration)}`);
+  setText(elements.elapsedTime, formatTime(position));
+}
+
+function cancelSeekPreview() {
+  if (!isSeeking || isSeekPending) return;
+  isSeeking = false;
+  elements.seekSlider.value = String(lastTrackPosition);
+  elements.seekSlider.style.setProperty('--seek-progress', `${lastTrackPosition / Math.max(1, lastTrackDuration) * 100}%`);
+  elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(lastTrackPosition)} of ${formatTime(lastTrackDuration)}`);
+  setText(elements.elapsedTime, formatTime(lastTrackPosition));
+}
+
+async function seekToSelectedPosition() {
+  if (!currentTrack || !player || !lastTrackDuration || isSeekPending) return;
+  const position = Math.min(lastTrackDuration, Math.max(0, Number(elements.seekSlider.value)));
+  isSeekPending = true;
+  updateTransportControls();
+  try {
+    await player.seek(position);
+    lastTrackPosition = position;
+    lastPlaybackObservationAt = Date.now();
+    isSeeking = false;
+    elements.seekSlider.value = String(position);
+    elements.seekSlider.style.setProperty('--seek-progress', `${(position / lastTrackDuration) * 100}%`);
+    setText(elements.elapsedTime, formatTime(position));
+    elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(position)} of ${formatTime(lastTrackDuration)}`);
+    setPlayerMessage(`Skipped to ${formatTime(position)}.`);
+  } catch (error) {
+    isSeeking = false;
+    elements.seekSlider.value = String(lastTrackPosition);
+    elements.seekSlider.style.setProperty('--seek-progress', `${(lastTrackPosition / lastTrackDuration) * 100}%`);
+    setText(elements.elapsedTime, formatTime(lastTrackPosition));
+    setPlayerMessage(`Could not seek in the song: ${error.message}`);
+  } finally {
+    isSeekPending = false;
+    updateTransportControls();
+  }
+}
+
+async function restartCurrentTrack() {
+  if (!currentTrack || !player || isStartingTrack || isFinishingTrack) return;
+  const wasEnded = trackEnded;
+  isStartingTrack = true;
+  updateTransportControls();
+  setPlayerMessage('Restarting the same song…');
+  try {
+    await player.seek(0);
+    await player.resume();
+    trackEnded = false;
+    isFinishingTrack = false;
+    trackIsPlaying = true;
+    lastTrackPosition = 0;
+    lastPlaybackObservationAt = Date.now();
+    hasSeenCurrentTrack = true;
+    elements.seekSlider.value = '0';
+    elements.seekSlider.style.setProperty('--seek-progress', '0%');
+    setText(elements.elapsedTime, '0:00');
+    elements.seekSlider.setAttribute('aria-valuetext', `0:00 of ${formatTime(lastTrackDuration)}`);
+    setText(elements.trackState, 'A new track is on');
+    setText(elements.playerHeading, 'Listen closely…');
+    elements.record.classList.add('is-spinning');
+    if (wasEnded) {
+      elements.revealButton.disabled = false;
+      elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
+      elements.startButton.disabled = true;
+    }
+    if (wasEnded) setPlayerMessage('Same song, from the top. Make your guess before revealing the answer.');
+    else setPlayerMessage('Back to the beginning. Make your guess before revealing the answer.');
+    startProgressPolling();
+  } catch (error) {
+    setPlayerMessage(`Could not restart the song: ${error.message}`);
+  } finally {
+    isStartingTrack = false;
+    if (isSeeking) cancelSeekPreview();
+    updateRoundUi();
+  }
+}
+
 async function startNextSong() {
   if (!currentPlaylist || isStartingTrack || !player) {
     if (!player) setPlayerMessage('The browser player is still connecting. Try again in a moment.');
@@ -519,6 +648,8 @@ async function startNextSong() {
       throw new Error(describePlaybackError(response.status, details));
     }
     nextTrackIndex += 1;
+    trackIsPlaying = true;
+    lastPlaybackObservationAt = Date.now();
     setPlayerMessage('Make your guess before revealing the answer.');
     updateRoundUi();
     startProgressPolling();
@@ -561,37 +692,50 @@ function inspectPlayerState(state) {
     if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 350) {
       void finishCurrentTrack();
     }
+    updateTransportControls();
     return;
   }
 
   const stateTrack = state.track_window?.current_track;
   const duration = Number(state.duration || stateTrack?.duration_ms || 0);
   const position = Number(state.position || 0);
+  if (currentTrack && stateTrack?.uri === currentTrack.uri && !state.paused && duration > 0 && position >= duration - 400) {
+    void finishCurrentTrack();
+    return;
+  }
   if (currentTrack && stateTrack?.uri === currentTrack.uri) {
     hasSeenCurrentTrack = true;
-    const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
-    if (trackIsPlaying && state.paused && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 100) {
+    if (!isSeeking && !isSeekPending && trackIsPlaying && state.paused && duration > 0 && position >= duration - 250) {
       void finishCurrentTrack();
     }
     if (duration > 0) lastTrackDuration = duration;
-    if (position > lastTrackPosition || !state.paused || state.paused && !trackIsPlaying) lastTrackPosition = position;
+    if (!isSeeking && !isSeekPending && (position > lastTrackPosition || !state.paused || state.paused && !trackIsPlaying)) {
+      lastTrackPosition = position;
+    }
     trackIsPlaying = !state.paused;
     lastPlaybackObservationAt = Date.now();
-    const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
-    elements.progressFill.style.width = `${progress}%`;
-    setText(elements.elapsedTime, formatTime(position));
+    if (!isSeeking && !isSeekPending) {
+      const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
+      elements.seekSlider.max = String(duration);
+      elements.seekSlider.value = String(position);
+      elements.seekSlider.style.setProperty('--seek-progress', `${progress}%`);
+      elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(position)} of ${formatTime(duration)}`);
+      setText(elements.elapsedTime, formatTime(position));
+    }
     setText(elements.durationTime, formatTime(duration));
     elements.record.classList.toggle('is-spinning', !state.paused);
+    trackIsPlaying = !state.paused;
+    updateTransportControls();
 
     return;
   }
 
-  if (currentTrack && hasSeenCurrentTrack && stateTrack && stateTrack.uri !== currentTrack.uri) {
+  if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && stateTrack && stateTrack.uri !== currentTrack.uri) {
     void finishCurrentTrack();
     return;
   }
   const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
-  if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 150) {
+  if (!isSeeking && !isSeekPending && currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 150) {
     void finishCurrentTrack();
   }
   if (!currentTrack || trackEnded) elements.record.classList.toggle('is-spinning', !state.paused);
@@ -601,7 +745,9 @@ async function finishCurrentTrack() {
   if (trackEnded) return;
   trackEnded = true;
   isFinishingTrack = true;
+  trackIsPlaying = false;
   window.clearInterval(pollTimer);
+  updateTransportControls();
   elements.record.classList.remove('is-spinning');
   setText(elements.trackState, 'Track complete');
   setText(elements.playerHeading, 'What was that one?');
@@ -626,12 +772,17 @@ function revealAnswer() {
 }
 
 function resetPlayerPresentation() {
+  isSeeking = false;
+  isSeekPending = false;
   elements.answer.classList.add('hidden');
   elements.revealButton.classList.add('hidden');
   elements.revealButton.disabled = false;
   elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
   elements.record.classList.remove('is-spinning');
-  elements.progressFill.style.width = '0%';
+  elements.seekSlider.value = '0';
+  elements.seekSlider.max = '0';
+  elements.seekSlider.style.setProperty('--seek-progress', '0%');
+  elements.seekSlider.setAttribute('aria-valuetext', '0:00 of 0:00');
   setText(elements.elapsedTime, '0:00');
   setText(elements.durationTime, '0:00');
   if (!currentTrack) {

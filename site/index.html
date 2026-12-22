@@ -104,9 +104,15 @@
             </div>
           </div>
 
-          <div class="progress-wrap" aria-label="Track progress">
-            <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <div class="progress-wrap">
+            <label class="sr-only" for="seek-slider">Seek through the current song</label>
+            <input class="seek-slider" id="seek-slider" type="range" min="0" max="0" step="1000" value="0" disabled aria-valuetext="0:00 of 0:00">
             <div class="time-row"><span id="elapsed-time">0:00</span><span id="duration-time">0:00</span></div>
+          </div>
+
+          <div class="transport-actions hidden" id="transport-controls" aria-label="Current song controls">
+            <button class="button button-control" id="pause-button" type="button" disabled>Pause</button>
+            <button class="button button-control" id="restart-button" type="button" disabled>↻ Start over</button>
           </div>
 
           <div class="player-actions">
