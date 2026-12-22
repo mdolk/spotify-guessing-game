@@ -1,0 +1,20 @@
+{
+  "title": "Sample round",
+  "tracks": [
+    {
+      "uri": "spotify:track:4u7EnebtmKWzUH433cf5Qv",
+      "title": "Bohemian Rhapsody",
+      "artist": "Queen"
+    },
+    {
+      "uri": "spotify:track:2374M0fQpWi3dLnB54qaLX",
+      "title": "Africa",
+      "artist": "Toto"
+    },
+    {
+      "uri": "spotify:track:6dGnYIeXmHdcikdzNNDMm2",
+      "title": "Here Comes the Sun",
+      "artist": "The Beatles"
+    }
+  ]
+}

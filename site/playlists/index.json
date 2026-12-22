@@ -1,0 +1,9 @@
+{
+  "playlists": [
+    {
+      "id": "sample",
+      "title": "Sample round",
+      "file": "sample.json"
+    }
+  ]
+}

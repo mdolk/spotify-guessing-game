@@ -1,0 +1,681 @@
+const CLIENT_ID_KEY = 'needleDrop.clientId';
+const TOKEN_KEY = 'needleDrop.token';
+const REFRESH_TOKEN_KEY = 'needleDrop.refreshToken';
+const TOKEN_EXPIRY_KEY = 'needleDrop.tokenExpiry';
+const CODE_VERIFIER_KEY = 'needleDrop.codeVerifier';
+const OAUTH_STATE_KEY = 'needleDrop.oauthState';
+const REQUIRED_SCOPES = [
+  'streaming',
+  'user-read-email',
+  'user-read-private',
+  'user-read-playback-state',
+  'user-modify-playback-state',
+];
+
+const elements = {
+  connectView: document.querySelector('#connect-view'),
+  connectForm: document.querySelector('#connect-form'),
+  clientId: document.querySelector('#client-id'),
+  connectMessage: document.querySelector('#connect-message'),
+  redirectUri: document.querySelector('#redirect-uri'),
+  copyRedirect: document.querySelector('#copy-redirect'),
+  gameView: document.querySelector('#game-view'),
+  signOut: document.querySelector('#sign-out-button'),
+  playlistSelect: document.querySelector('#playlist-select'),
+  playlistHelp: document.querySelector('#playlist-help'),
+  roundCount: document.querySelector('#round-count'),
+  deviceStatus: document.querySelector('#device-status'),
+  trackPosition: document.querySelector('#track-position'),
+  trackState: document.querySelector('#track-state'),
+  playerHeading: document.querySelector('#player-heading'),
+  answer: document.querySelector('#answer'),
+  answerTitle: document.querySelector('#answer-title'),
+  answerArtist: document.querySelector('#answer-artist'),
+  progressFill: document.querySelector('#progress-fill'),
+  elapsedTime: document.querySelector('#elapsed-time'),
+  durationTime: document.querySelector('#duration-time'),
+  startButton: document.querySelector('#start-button'),
+  revealButton: document.querySelector('#reveal-button'),
+  playerMessage: document.querySelector('#player-message'),
+  record: document.querySelector('#record'),
+};
+
+const appBase = new URL('./', window.location.href);
+const redirectUri = appBase.href;
+let accessToken = sessionStorage.getItem(TOKEN_KEY);
+let tokenExpiry = Number(sessionStorage.getItem(TOKEN_EXPIRY_KEY) || 0);
+let player;
+let playerDeviceId = '';
+let pollTimer;
+let currentPlaylist = null;
+let shuffledTracks = [];
+let playlistLoadId = 0;
+let nextTrackIndex = 0;
+let currentTrack = null;
+let hasSeenCurrentTrack = false;
+let trackEnded = false;
+let isStartingTrack = false;
+let isFinishingTrack = false;
+let lastTrackPosition = 0;
+let lastTrackDuration = 0;
+let lastPlaybackObservationAt = 0;
+let trackIsPlaying = false;
+
+elements.redirectUri.textContent = redirectUri;
+elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
+elements.connectForm.addEventListener('submit', connectToSpotify);
+elements.copyRedirect.addEventListener('click', copyRedirectUri);
+elements.playlistSelect.addEventListener('change', selectPlaylist);
+elements.startButton.addEventListener('click', startNextSong);
+elements.revealButton.addEventListener('click', revealAnswer);
+elements.signOut.addEventListener('click', disconnectSpotify);
+
+function setText(element, value) {
+  element.textContent = value;
+}
+
+function setConnectMessage(message, isError = true) {
+  setText(elements.connectMessage, message);
+  elements.connectMessage.classList.toggle('is-success', !isError && Boolean(message));
+}
+
+function setPlayerMessage(message) {
+  setText(elements.playerMessage, message);
+}
+
+async function copyRedirectUri() {
+  try {
+    await navigator.clipboard.writeText(redirectUri);
+    elements.copyRedirect.textContent = 'Copied';
+    window.setTimeout(() => { elements.copyRedirect.textContent = 'Copy'; }, 1500);
+  } catch {
+    setConnectMessage('Could not copy automatically. Select and copy the redirect URI above.');
+  }
+}
+
+async function connectToSpotify(event) {
+  event.preventDefault();
+  const clientId = elements.clientId.value.trim();
+  if (!clientId) return;
+
+  localStorage.setItem(CLIENT_ID_KEY, clientId);
+  setConnectMessage('Opening Spotify sign-in…', false);
+  try {
+    const verifier = createRandomString(64);
+    const challenge = await createCodeChallenge(verifier);
+    const state = createRandomString(32);
+    sessionStorage.setItem(CODE_VERIFIER_KEY, verifier);
+    sessionStorage.setItem(OAUTH_STATE_KEY, state);
+
+    const authorizeUrl = new URL('https://accounts.spotify.com/authorize');
+    authorizeUrl.search = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      code_challenge_method: 'S256',
+      code_challenge: challenge,
+      state,
+      scope: REQUIRED_SCOPES.join(' '),
+    }).toString();
+    window.location.assign(authorizeUrl);
+  } catch (error) {
+    setConnectMessage(error.message || 'Could not start Spotify sign-in. Use the app over HTTPS.');
+  }
+}
+
+function createRandomString(length) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function createCodeChallenge(verifier) {
+  const data = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return base64UrlEncode(new Uint8Array(digest));
+}
+
+function base64UrlEncode(bytes) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function handleAuthCallback() {
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('code');
+  const returnedState = params.get('state');
+  const oauthError = params.get('error');
+  if (!code && !oauthError) return;
+
+  window.history.replaceState({}, document.title, redirectUri);
+  if (oauthError) {
+    clearOAuthAttempt();
+    setConnectMessage(oauthError === 'access_denied' ? 'Spotify access was cancelled.' : `Spotify sign-in failed: ${oauthError}`);
+    return;
+  }
+
+  const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
+  const verifier = sessionStorage.getItem(CODE_VERIFIER_KEY);
+  clearOAuthAttempt();
+  if (!expectedState || returnedState !== expectedState || !verifier) {
+    setConnectMessage('Sign-in could not be verified. Please connect again.');
+    return;
+  }
+
+  const clientId = localStorage.getItem(CLIENT_ID_KEY);
+  if (!clientId) {
+    setConnectMessage('Client ID is missing. Enter it and connect again.');
+    return;
+  }
+
+  setConnectMessage('Finishing Spotify sign-in…', false);
+  try {
+    const response = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error_description || data.error || 'Spotify token exchange failed.');
+    saveTokens(data);
+  } catch (error) {
+    setConnectMessage(error.message || 'Could not complete Spotify sign-in.');
+  }
+}
+
+function clearOAuthAttempt() {
+  sessionStorage.removeItem(CODE_VERIFIER_KEY);
+  sessionStorage.removeItem(OAUTH_STATE_KEY);
+}
+
+function saveTokens(data) {
+  accessToken = data.access_token;
+  tokenExpiry = Date.now() + (Number(data.expires_in || 3600) * 1000);
+  sessionStorage.setItem(TOKEN_KEY, accessToken);
+  sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(tokenExpiry));
+  if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
+}
+
+async function getAccessToken() {
+  if (accessToken && Date.now() < tokenExpiry - 60_000) return accessToken;
+  const refreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY);
+  const clientId = localStorage.getItem(CLIENT_ID_KEY);
+  if (!refreshToken || !clientId) throw new Error('Your Spotify session expired. Please connect again.');
+
+  const response = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    clearTokens();
+    throw new Error('Your Spotify session expired. Please connect again.');
+  }
+  saveTokens(data);
+  return accessToken;
+}
+
+function clearTokens() {
+  accessToken = '';
+  tokenExpiry = 0;
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+  sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+}
+
+async function showGame() {
+  elements.connectView.classList.add('hidden');
+  elements.gameView.classList.remove('hidden');
+  elements.signOut.classList.remove('hidden');
+  setConnectMessage('');
+  await loadPlaylistManifest();
+  await loadSpotifyPlayer();
+}
+
+async function loadPlaylistManifest() {
+  elements.playlistSelect.disabled = true;
+  try {
+    const manifestUrl = new URL('playlists/index.json', appBase);
+    const response = await fetch(manifestUrl);
+    if (!response.ok) throw new Error(`Playlist list returned HTTP ${response.status}.`);
+    const manifest = await response.json();
+    if (!Array.isArray(manifest.playlists) || manifest.playlists.length === 0) {
+      throw new Error('Add at least one playlist to playlists/index.json.');
+    }
+
+    elements.playlistSelect.replaceChildren(new Option('Choose a playlist…', ''));
+    let addedCount = 0;
+    for (const item of manifest.playlists) {
+      if (!item || typeof item.id !== 'string' || typeof item.title !== 'string' || typeof item.file !== 'string') continue;
+      const option = new Option(item.title, item.id);
+      option.dataset.file = item.file;
+      elements.playlistSelect.add(option);
+      addedCount += 1;
+    }
+    if (addedCount === 0) throw new Error('No valid playlist entries were found in playlists/index.json.');
+    elements.playlistSelect.disabled = false;
+    setText(elements.playlistHelp, 'Choose a playlist to shuffle a new round.');
+  } catch (error) {
+    setText(elements.playlistHelp, error.message || 'Could not load playlists.');
+    setPlayerMessage('Playlist files must be available at this site’s /playlists/ path.');
+  }
+}
+
+async function selectPlaylist() {
+  const thisLoadId = ++playlistLoadId;
+  const selected = elements.playlistSelect.selectedOptions[0];
+  if (!selected?.dataset.file) {
+    if (currentTrack && !trackEnded) {
+      try { await player?.pause(); } catch { /* The player may already be paused. */ }
+    }
+    window.clearInterval(pollTimer);
+    currentPlaylist = null;
+    shuffledTracks = [];
+    nextTrackIndex = 0;
+    currentTrack = null;
+    lastTrackPosition = 0;
+    lastTrackDuration = 0;
+    lastPlaybackObservationAt = 0;
+    trackIsPlaying = false;
+    trackEnded = false;
+    isFinishingTrack = false;
+    resetPlayerPresentation();
+    updateRoundUi();
+    return;
+  }
+
+  try {
+    const playlistsBase = new URL('playlists/', appBase);
+    const playlistUrl = new URL(selected.dataset.file, playlistsBase);
+    if (playlistUrl.origin !== appBase.origin || !playlistUrl.pathname.startsWith(playlistsBase.pathname)) {
+      throw new Error('Playlist file must be within the playlists folder.');
+    }
+    const response = await fetch(playlistUrl);
+    if (!response.ok) throw new Error(`Playlist returned HTTP ${response.status}.`);
+    const playlist = await response.json();
+    const tracks = validateTracks(playlist.tracks);
+    if (tracks.length === 0) throw new Error('This playlist does not contain any tracks.');
+    if (thisLoadId !== playlistLoadId) return;
+
+    if (currentTrack && !trackEnded) {
+      try { await player?.pause(); } catch { /* The player may already be paused. */ }
+    }
+    window.clearInterval(pollTimer);
+    currentPlaylist = { id: selected.value, title: playlist.title || selected.textContent, tracks };
+    shuffledTracks = shuffle(tracks);
+    nextTrackIndex = 0;
+    currentTrack = null;
+    trackEnded = false;
+    resetPlayerPresentation();
+    setPlayerMessage('Playlist shuffled. Start the first track when you’re ready.');
+    updateRoundUi();
+  } catch (error) {
+    if (thisLoadId !== playlistLoadId) return;
+    if (currentPlaylist?.id) elements.playlistSelect.value = currentPlaylist.id;
+    setText(elements.playlistHelp, error.message || 'Could not load this playlist.');
+  }
+}
+
+function validateTracks(value) {
+  if (!Array.isArray(value)) throw new Error('Playlist JSON needs a tracks array.');
+  const seen = new Set();
+  return value.map((track, index) => {
+    if (!track || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) {
+      throw new Error(`Track ${index + 1} needs title and artist fields.`);
+    }
+    const uri = normalizeTrackUri(track.uri);
+    if (seen.has(uri)) throw new Error(`The playlist contains the same track more than once (${track.title}).`);
+    seen.add(uri);
+    return { uri, title: track.title.trim(), artist: track.artist.trim() };
+  });
+}
+
+function normalizeTrackUri(value) {
+  if (typeof value !== 'string') throw new Error('Every track needs a Spotify track URI.');
+  const uriMatch = value.trim().match(/^spotify:track:([A-Za-z0-9]{22})$/);
+  const urlMatch = value.trim().match(/^https?:\/\/open\.spotify\.com\/track\/([A-Za-z0-9]{22})(?:\?.*)?$/);
+  const idMatch = value.trim().match(/^([A-Za-z0-9]{22})$/);
+  const id = uriMatch?.[1] || urlMatch?.[1] || idMatch?.[1];
+  if (!id) throw new Error(`Invalid Spotify track URI: ${value}`);
+  return `spotify:track:${id}`;
+}
+
+function shuffle(items) {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swapIndex = crypto.getRandomValues(new Uint32Array(1))[0] % (index + 1);
+    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+  }
+  return result;
+}
+
+function updateRoundUi() {
+  const total = shuffledTracks.length;
+  const remaining = Math.max(0, total - nextTrackIndex);
+  const playerReady = Boolean(playerDeviceId);
+  setText(elements.roundCount, total ? `${nextTrackIndex} / ${total} played` : '—');
+  elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
+
+  if (!currentPlaylist) {
+    setText(elements.startButton, 'Choose a playlist →');
+    elements.startButton.disabled = true;
+    setText(elements.trackPosition, 'READY WHEN YOU ARE');
+    return;
+  }
+  if (isFinishingTrack) {
+    setText(elements.startButton, 'Stopping…');
+    elements.startButton.disabled = true;
+  } else if (currentTrack && !trackEnded) {
+    setText(elements.startButton, 'Listening…');
+    elements.startButton.disabled = true;
+  } else if (nextTrackIndex === 0) {
+    setText(elements.startButton, 'Start first song →');
+    elements.startButton.disabled = isStartingTrack;
+  } else if (nextTrackIndex < total) {
+    setText(elements.startButton, trackEnded ? 'Start next song →' : 'Next song →');
+    elements.startButton.disabled = !trackEnded || isStartingTrack;
+  } else if (trackEnded) {
+    setText(elements.startButton, 'Shuffle & play again ↻');
+    elements.startButton.disabled = isStartingTrack;
+  } else {
+    setText(elements.startButton, 'Round complete');
+    elements.startButton.disabled = true;
+  }
+
+  if (!playerReady) {
+    setText(elements.startButton, 'Waiting for player…');
+    elements.startButton.disabled = true;
+  }
+
+  if (currentTrack) {
+    setText(elements.trackPosition, `TRACK ${nextTrackIndex} OF ${total}`);
+  } else {
+    setText(elements.trackPosition, `${total} SONG${remaining === 1 ? '' : 'S'} IN THE MIX`);
+  }
+}
+
+async function loadSpotifyPlayer() {
+  try {
+    await getAccessToken();
+    if (window.Spotify?.Player) {
+      createSpotifyPlayer();
+      return;
+    }
+    setDeviceStatus('Loading player…', false);
+    window.onSpotifyWebPlaybackSDKReady = createSpotifyPlayer;
+    if (!document.querySelector('#spotify-player-sdk')) {
+      const script = document.createElement('script');
+      script.id = 'spotify-player-sdk';
+      script.src = 'https://sdk.scdn.co/spotify-player.js';
+      script.async = true;
+      script.onerror = () => setPlayerMessage('Could not load Spotify’s web player. Check your connection and reload.');
+      document.head.append(script);
+    }
+  } catch (error) {
+    setPlayerMessage(error.message);
+  }
+}
+
+function createSpotifyPlayer() {
+  if (player) return;
+  player = new window.Spotify.Player({
+    name: 'Needle Drop',
+    volume: 0.8,
+    getOAuthToken: (callback) => {
+      getAccessToken().then(callback).catch((error) => setPlayerMessage(error.message));
+    },
+  });
+
+  player.addListener('ready', ({ device_id: deviceId }) => {
+    playerDeviceId = deviceId;
+    setDeviceStatus('Browser player ready', true);
+    setPlayerMessage('Connected. Pick a playlist and start the first track.');
+    updateRoundUi();
+  });
+  player.addListener('not_ready', () => {
+    playerDeviceId = '';
+    setDeviceStatus('Reconnecting…', false);
+    updateRoundUi();
+  });
+  player.addListener('initialization_error', ({ message }) => setPlayerMessage(`Player setup failed: ${message}`));
+  player.addListener('authentication_error', ({ message }) => setPlayerMessage(`Spotify sign-in expired: ${message}`));
+  player.addListener('account_error', ({ message }) => setPlayerMessage(`Spotify Premium is required for browser playback: ${message}`));
+  player.addListener('playback_error', ({ message }) => setPlayerMessage(`Spotify playback error: ${message}`));
+  player.addListener('player_state_changed', (state) => {
+    inspectPlayerState(state);
+  });
+
+  player.connect()
+    .then((connected) => {
+      if (!connected) setPlayerMessage('Could not connect the Spotify browser player. Try reloading.');
+    })
+    .catch((error) => setPlayerMessage(`Could not connect the Spotify browser player: ${error.message}`));
+}
+
+function setDeviceStatus(message, isReady) {
+  setText(elements.deviceStatus, message);
+  elements.deviceStatus.classList.toggle('is-ready', isReady);
+}
+
+async function startNextSong() {
+  if (!currentPlaylist || isStartingTrack || !player) {
+    if (!player) setPlayerMessage('The browser player is still connecting. Try again in a moment.');
+    return;
+  }
+  if (nextTrackIndex >= shuffledTracks.length && trackEnded) {
+    shuffledTracks = shuffle(currentPlaylist.tracks);
+    nextTrackIndex = 0;
+    currentTrack = null;
+    trackEnded = false;
+    resetPlayerPresentation();
+  }
+  if (nextTrackIndex >= shuffledTracks.length) return;
+  if (!playerDeviceId) {
+    setPlayerMessage('Waiting for Spotify’s browser player to become ready.');
+    return;
+  }
+
+  const track = shuffledTracks[nextTrackIndex];
+  isStartingTrack = true;
+  isFinishingTrack = false;
+  trackEnded = false;
+  currentTrack = track;
+  hasSeenCurrentTrack = false;
+  lastTrackPosition = 0;
+  lastTrackDuration = 0;
+  lastPlaybackObservationAt = 0;
+  trackIsPlaying = false;
+  resetPlayerPresentation();
+  setText(elements.playerHeading, 'Listen closely…');
+  setText(elements.trackState, 'A new track is on');
+  setText(elements.trackPosition, `TRACK ${nextTrackIndex + 1} OF ${shuffledTracks.length}`);
+  setPlayerMessage('Starting the browser player…');
+  elements.revealButton.classList.remove('hidden');
+  elements.revealButton.disabled = false;
+  elements.startButton.disabled = true;
+
+  try {
+    await player.activateElement();
+    const token = await getAccessToken();
+    const response = await fetch(`https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(playerDeviceId)}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uris: [track.uri] }),
+    });
+    if (!response.ok) {
+      const details = await response.json().catch(() => ({}));
+      throw new Error(describePlaybackError(response.status, details));
+    }
+    nextTrackIndex += 1;
+    setPlayerMessage('Make your guess before revealing the answer.');
+    updateRoundUi();
+    startProgressPolling();
+  } catch (error) {
+    currentTrack = null;
+    trackEnded = true;
+    elements.revealButton.classList.add('hidden');
+    setPlayerMessage(`${error.message || 'Could not start this track.'} Try starting again when the player is ready.`);
+    updateRoundUi();
+  } finally {
+    isStartingTrack = false;
+    updateRoundUi();
+  }
+}
+
+function describePlaybackError(status, details) {
+  const apiMessage = details?.error?.message || details?.message || '';
+  if (status === 401) return 'Spotify sign-in expired. Disconnect and reconnect to Spotify.';
+  if (status === 403) return 'Spotify Premium is required, or Spotify did not grant playback permission.';
+  if (status === 404) return 'Spotify could not find the browser player. Wait for it to connect and try again.';
+  return apiMessage ? `Spotify could not start playback: ${apiMessage}` : `Spotify could not start playback (HTTP ${status}).`;
+}
+
+function startProgressPolling() {
+  window.clearInterval(pollTimer);
+  pollTimer = window.setInterval(async () => {
+    if (!player || !currentTrack || trackEnded) return;
+    try {
+      const state = await player.getCurrentState();
+      inspectPlayerState(state);
+    } catch {
+      // SDK events remain a fallback if polling is temporarily unavailable.
+    }
+  }, 400);
+}
+
+function inspectPlayerState(state) {
+  if (!state) {
+    const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
+    if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 350) {
+      void finishCurrentTrack();
+    }
+    return;
+  }
+
+  const stateTrack = state.track_window?.current_track;
+  const duration = Number(state.duration || stateTrack?.duration_ms || 0);
+  const position = Number(state.position || 0);
+  if (currentTrack && stateTrack?.uri === currentTrack.uri) {
+    hasSeenCurrentTrack = true;
+    const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
+    if (trackIsPlaying && state.paused && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 100) {
+      void finishCurrentTrack();
+    }
+    if (duration > 0) lastTrackDuration = duration;
+    if (position > lastTrackPosition || !state.paused || state.paused && !trackIsPlaying) lastTrackPosition = position;
+    trackIsPlaying = !state.paused;
+    lastPlaybackObservationAt = Date.now();
+    const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
+    elements.progressFill.style.width = `${progress}%`;
+    setText(elements.elapsedTime, formatTime(position));
+    setText(elements.durationTime, formatTime(duration));
+    elements.record.classList.toggle('is-spinning', !state.paused);
+
+    return;
+  }
+
+  if (currentTrack && hasSeenCurrentTrack && stateTrack && stateTrack.uri !== currentTrack.uri) {
+    void finishCurrentTrack();
+    return;
+  }
+  const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
+  if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 150) {
+    void finishCurrentTrack();
+  }
+  if (!currentTrack || trackEnded) elements.record.classList.toggle('is-spinning', !state.paused);
+}
+
+async function finishCurrentTrack() {
+  if (trackEnded) return;
+  trackEnded = true;
+  isFinishingTrack = true;
+  window.clearInterval(pollTimer);
+  elements.record.classList.remove('is-spinning');
+  setText(elements.trackState, 'Track complete');
+  setText(elements.playerHeading, 'What was that one?');
+  setPlayerMessage(nextTrackIndex < shuffledTracks.length ? 'The music has stopped. Start the next song when everyone is ready.' : 'Round complete. Shuffle for another listen when you’re ready.');
+  try {
+    await player?.pause();
+  } catch {
+    // The track can finish naturally while the pause request is in flight.
+  } finally {
+    isFinishingTrack = false;
+    updateRoundUi();
+  }
+}
+
+function revealAnswer() {
+  if (!currentTrack) return;
+  setText(elements.answerTitle, currentTrack.title);
+  setText(elements.answerArtist, currentTrack.artist);
+  elements.answer.classList.remove('hidden');
+  elements.revealButton.disabled = true;
+  elements.revealButton.textContent = 'Answer revealed ✓';
+}
+
+function resetPlayerPresentation() {
+  elements.answer.classList.add('hidden');
+  elements.revealButton.classList.add('hidden');
+  elements.revealButton.disabled = false;
+  elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
+  elements.record.classList.remove('is-spinning');
+  elements.progressFill.style.width = '0%';
+  setText(elements.elapsedTime, '0:00');
+  setText(elements.durationTime, '0:00');
+  if (!currentTrack) {
+    setText(elements.trackState, 'Choose a playlist to begin');
+    setText(elements.playerHeading, 'The floor is yours.');
+    setText(elements.trackPosition, 'READY WHEN YOU ARE');
+  }
+}
+
+function formatTime(milliseconds) {
+  const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+async function disconnectSpotify() {
+  window.clearInterval(pollTimer);
+  try {
+    await player?.pause();
+  } catch {
+    // Continue sign-out if playback is already paused or the SDK disconnected.
+  }
+  try {
+    await player?.disconnect();
+  } catch {
+    // Continue sign-out if the SDK has already disconnected.
+  }
+  player = null;
+  playerDeviceId = '';
+  clearTokens();
+  clearOAuthAttempt();
+  window.location.replace(redirectUri);
+}
+
+async function initialize() {
+  await handleAuthCallback();
+  if (accessToken || sessionStorage.getItem(REFRESH_TOKEN_KEY)) {
+    try {
+      await getAccessToken();
+      await showGame();
+    } catch (error) {
+      clearTokens();
+      setConnectMessage(error.message || 'Please reconnect to Spotify.');
+    }
+  }
+}
+
+initialize();
