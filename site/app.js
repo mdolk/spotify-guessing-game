@@ -32,7 +32,9 @@ const elements = {
   answerPlaceholder: document.querySelector('#answer-placeholder'),
   answer: document.querySelector('#answer'),
   answerTitle: document.querySelector('#answer-title'),
+  answerYear: document.querySelector('#answer-year'),
   answerArtist: document.querySelector('#answer-artist'),
+  answerTrivia: document.querySelector('#answer-trivia'),
   seekSlider: document.querySelector('#seek-slider'),
   elapsedTime: document.querySelector('#elapsed-time'),
   durationTime: document.querySelector('#duration-time'),
@@ -314,7 +316,8 @@ async function selectPlaylist() {
     }
     const response = await fetch(playlistUrl);
     if (!response.ok) throw new Error(`Playlist returned HTTP ${response.status}.`);
-    const playlist = await response.json();
+    const playlistFile = await response.json();
+    const playlist = await decodePlaylistFile(playlistFile);
     const tracks = validateTracks(playlist.tracks);
     if (tracks.length === 0) throw new Error('This playlist does not contain any tracks.');
     if (thisLoadId !== playlistLoadId) return;
@@ -352,8 +355,42 @@ function validateTracks(value) {
     const uri = normalizeTrackUri(track.uri);
     if (seen.has(uri)) throw new Error(`The playlist contains the same track more than once (${track.title}).`);
     seen.add(uri);
-    return { uri, title: track.title.trim(), artist: track.artist.trim() };
+    const year = track.firstReleaseYear;
+    if (!Number.isInteger(year) || year < 1877 || year > new Date().getFullYear()) {
+      throw new Error(`Track ${index + 1} needs a valid numeric firstReleaseYear (four-digit year).`);
+    }
+    if (typeof track.trivia !== 'string' || !track.trivia.trim()) {
+      throw new Error(`Track ${index + 1} needs a trivia field.`);
+    }
+    return {
+      uri,
+      title: track.title.trim(),
+      artist: track.artist.trim(),
+      firstReleaseYear: year,
+      trivia: track.trivia.trim(),
+    };
   });
+}
+
+async function decodePlaylistFile(file) {
+  if (!file || file.version !== 1 || file.encoding !== 'xor-base64' || typeof file.data !== 'string') {
+    throw new Error('Unsupported playlist file. Expected version 1 xor-base64 encoding.');
+  }
+
+  let binary;
+  try {
+    binary = atob(file.data);
+  } catch {
+    throw new Error('Playlist data is not valid base64.');
+  }
+
+  const key = new TextEncoder().encode('needle-drop-v1');
+  const bytes = Uint8Array.from(binary, (character, index) => character.charCodeAt(0) ^ key[index % key.length]);
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error('Could not decode playlist data. Check its version and encoding.');
+  }
 }
 
 function normalizeTrackUri(value) {
@@ -758,7 +795,9 @@ function revealAnswer() {
   if (!currentTrack || answerRevealed) return;
   answerRevealed = true;
   setText(elements.answerTitle, currentTrack.title);
+  setText(elements.answerYear, String(currentTrack.firstReleaseYear));
   setText(elements.answerArtist, currentTrack.artist);
+  setText(elements.answerTrivia, currentTrack.trivia);
   elements.answer.classList.remove('hidden');
   elements.answerPlaceholder.classList.add('hidden');
   updateRoundUi();
@@ -768,6 +807,10 @@ function resetPlayerPresentation() {
   answerRevealed = false;
   isSeeking = false;
   isSeekPending = false;
+  elements.answerTitle.textContent = '';
+  elements.answerYear.textContent = '';
+  elements.answerArtist.textContent = '';
+  elements.answerTrivia.textContent = '';
   elements.answerPlaceholder.classList.remove('hidden');
   elements.answer.classList.add('hidden');
   elements.revealButton.classList.add('hidden');

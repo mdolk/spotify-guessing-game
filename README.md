@@ -1,6 +1,6 @@
 # Needle Drop
 
-A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. A large question mark stands in for the answer until it is revealed; the placeholder and answer share a fixed-size area so the controls stay put. Revealing the answer changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Artist and title stay hidden until **Reveal answer** is pressed.
+A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. A large question mark stands in for the answer until it is revealed; the placeholder and answer share a fixed-size area so the controls stay put. Revealing the answer shows the title, artist, verified first-release year, and trivia, and changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Answers stay hidden until **Reveal answer** is pressed.
 
 ## Requirements
 
@@ -35,7 +35,7 @@ The browser player may take a few seconds to report **Browser player ready**. Ch
 
 ## Add playlists
 
-Playlist definitions are ordinary JSON files under `site/playlists/`. Register each file in `site/playlists/index.json`:
+Playlist definitions are obfuscated JSON files under `site/playlists/`. Register each file in `site/playlists/index.json`:
 
 ```json
 {
@@ -49,7 +49,7 @@ Playlist definitions are ordinary JSON files under `site/playlists/`. Register e
 }
 ```
 
-Create `site/playlists/friday.json` with a `tracks` array:
+First create a **clear-text source file outside the repository** (for example, `/tmp/friday.clear.json`). Each track needs a Spotify URI, title, artist, its earliest official release year, and trivia to show after revealing the answer:
 
 ```json
 {
@@ -58,15 +58,25 @@ Create `site/playlists/friday.json` with a `tracks` array:
     {
       "uri": "spotify:track:4u7EnebtmKWzUH433cf5Qv",
       "title": "Bohemian Rhapsody",
-      "artist": "Queen"
+      "artist": "Queen",
+      "firstReleaseYear": 1975,
+      "trivia": "Queen built the song’s operatic middle from layers of vocal overdubs."
     }
   ]
 }
 ```
 
-Use a Spotify track URI (`spotify:track:…`), an `open.spotify.com/track/…` link, or the 22-character track ID. Each track needs `title` and `artist`; duplicate track URIs in one playlist are rejected. The example playlist contains three recognizable tracks and can be replaced or removed.
+Convert that source into the public, obfuscated playlist file:
 
-Tracks are shuffled when a playlist is selected. Every entry is played once per round. Once the playlist is exhausted, **Shuffle & play again** creates a new order. Track names are hidden in the interface until revealed, but the static JSON is public and can be inspected by anyone with access to the site; this is a game UI, not a way to keep answers secret.
+```sh
+python3 .github/scripts/encode_playlist.py < /tmp/friday.clear.json > site/playlists/friday.json
+```
+
+Then add its readable name and filename to `site/playlists/index.json` as shown above. The encoder emits a versioned wrapper containing base64 of the UTF-8 JSON bytes XORed with the repeating key `needle-drop-v1`; the app decodes it in the browser. The key and decoder are public, so this only discourages casual spoilers—it is not encryption or protection for sensitive information.
+
+Use a Spotify track URI (`spotify:track:…`), an `open.spotify.com/track/…` link, or the 22-character track ID. Duplicate track URIs are rejected. Set `firstReleaseYear` to the song’s **earliest official release** (including an earlier single release), not a copyright notice or a reissue/remaster/compilation date. Spotify album release dates can refer to later editions, so verify this year from a reliable source. The sample playlist includes years and trivia and can be replaced or removed.
+
+Tracks are shuffled when a playlist is selected. Every entry is played once per round. Once the playlist is exhausted, **Shuffle & play again** creates a new order. Titles, artists, years, and trivia are obfuscated in the public files, but anyone can decode them using the published app code and key; this is a casual-spoiler deterrent, not a way to keep answers secret.
 
 ## Local preview
 
