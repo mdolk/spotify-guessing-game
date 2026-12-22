@@ -27,7 +27,7 @@ This is a static site in the repository's `site/` folder: no build step, applica
 1. Push the contents of this repository to the `main` branch on GitHub.
 2. In the repository, open **Settings → Pages**.
 3. Under **Build and deployment → Source**, select **GitHub Actions**.
-4. The workflow in `.github/workflows/pages.yml` will publish the `site/` folder when changes are pushed to `main`. You can also run it manually from the repository's **Actions** tab.
+4. The workflow in `.github/workflows/pages.yml` uploads `site/` in a build job, then deploys it from a separate dependent job. This separation also avoids an intermittent GitHub artifact-visibility race. It runs when changes are pushed to `main`; you can also run it manually from the repository's **Actions** tab.
 5. Wait for the Pages workflow to finish, then open the Pages URL over HTTPS.
 6. Paste your Spotify Client ID into the app and choose **Connect Spotify**. On the Spotify consent screen, approve access. The app returns to the registered Pages URL and starts the browser player.
 
@@ -69,7 +69,7 @@ First create a **clear-text source file outside the repository** (for example, `
 Convert that source into the public, obfuscated playlist file:
 
 ```sh
-python3 .github/scripts/encode_playlist.py < /tmp/friday.clear.json > site/playlists/friday.json
+python3 scripts/encode_playlist.py < /tmp/friday.clear.json > site/playlists/friday.json
 ```
 
 Then add its readable name and filename to `site/playlists/index.json` as shown above. The encoder emits a versioned wrapper containing base64 of the UTF-8 JSON bytes XORed with the repeating key `needle-drop-v1`; the app decodes it in the browser. The key and decoder are public, so this only discourages casual spoilers—it is not encryption or protection for sensitive information.
