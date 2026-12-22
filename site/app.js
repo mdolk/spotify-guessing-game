@@ -506,7 +506,7 @@ function updateTransportControls() {
   elements.pauseIcon.innerHTML = trackIsPlaying
     ? '<path d="M8 5v14M16 5v14" />'
     : '<path d="m7 4 13 8-13 8z" />';
-  elements.seekSlider.disabled = !hasTrack || !player || !lastTrackDuration || isStartingTrack || isSeekPending || isFinishingTrack || trackEnded;
+  elements.seekSlider.disabled = !hasTrack || !player || !lastTrackDuration || isStartingTrack || isSeekPending || isFinishingTrack;
   elements.seekSlider.max = String(lastTrackDuration);
 }
 
@@ -550,18 +550,30 @@ function cancelSeekPreview() {
 async function seekToSelectedPosition() {
   if (!currentTrack || !player || !lastTrackDuration || isSeekPending) return;
   const position = Math.min(lastTrackDuration, Math.max(0, Number(elements.seekSlider.value)));
+  const resumeFromEnd = trackEnded;
   isSeekPending = true;
   updateTransportControls();
   try {
     await player.seek(position);
+    if (resumeFromEnd) await player.resume();
     lastTrackPosition = position;
     lastPlaybackObservationAt = Date.now();
+    if (resumeFromEnd) {
+      trackEnded = false;
+      isFinishingTrack = false;
+      trackIsPlaying = true;
+      setText(elements.trackState, 'A new track is on');
+      setText(elements.playerHeading, 'Listen closely…');
+      elements.record.classList.add('is-spinning');
+      setPlayerMessage('Back in the song. Make your guess before revealing the answer.');
+    }
     isSeeking = false;
     elements.seekSlider.value = String(position);
     elements.seekSlider.style.setProperty('--seek-progress', `${(position / lastTrackDuration) * 100}%`);
     setText(elements.elapsedTime, formatTime(position));
     elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(position)} of ${formatTime(lastTrackDuration)}`);
-    setPlayerMessage(`Skipped to ${formatTime(position)}.`);
+    if (!resumeFromEnd) setPlayerMessage(`Skipped to ${formatTime(position)}.`);
+    if (resumeFromEnd) startProgressPolling();
   } catch (error) {
     isSeeking = false;
     elements.seekSlider.value = String(lastTrackPosition);
