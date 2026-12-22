@@ -83,24 +83,16 @@
             <span class="track-position" id="track-position">READY WHEN YOU ARE</span>
           </div>
 
-          <div class="record-stage" id="record-stage" aria-hidden="true">
-            <div class="record record-idle" id="record">
-              <div class="record-groove groove-one"></div>
-              <div class="record-groove groove-two"></div>
-              <div class="record-groove groove-three"></div>
-              <div class="record-label"><span>ND</span></div>
-            </div>
-            <div class="stage-spark spark-one"></div>
-            <div class="stage-spark spark-two"></div>
-          </div>
-
           <div class="now-playing">
             <p class="track-state" id="track-state" aria-live="polite">Choose a playlist to begin</p>
             <h2 id="player-heading">The floor is yours.</h2>
-            <div class="answer hidden" id="answer" aria-live="polite">
-              <span class="answer-label">THE ANSWER</span>
-              <strong id="answer-title"></strong>
-              <span id="answer-artist"></span>
+            <div class="answer-stage">
+              <div class="answer-placeholder" id="answer-placeholder" aria-hidden="true">?</div>
+              <div class="answer hidden" id="answer" aria-live="polite">
+                <span class="answer-label">THE ANSWER</span>
+                <strong id="answer-title"></strong>
+                <span id="answer-artist"></span>
+              </div>
             </div>
           </div>
 

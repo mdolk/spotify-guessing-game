@@ -1,6 +1,6 @@
 # Needle Drop
 
-A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. Revealing the answer changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Artist and title stay hidden until **Reveal answer** is pressed.
+A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. A large question mark stands in for the answer until it is revealed; the placeholder and answer share a fixed-size area so the controls stay put. Revealing the answer changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Artist and title stay hidden until **Reveal answer** is pressed.
 
 ## Requirements
 
