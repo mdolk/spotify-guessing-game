@@ -25,12 +25,6 @@
         </div>
       </header>
 
-      <section class="intro" aria-labelledby="page-title">
-        <p class="eyebrow">A little less obvious. A lot more fun.</p>
-        <h1 id="page-title">Name that <span>track.</span></h1>
-        <p class="intro-copy">Listen close. Make your guess. Reveal the answer when the room is ready.</p>
-      </section>
-
       <section class="connect-card panel" id="connect-view" aria-labelledby="connect-title">
         <div class="section-index">01 <span>— SET THE SCENE</span></div>
         <div class="connect-content">
@@ -84,10 +78,12 @@
           </div>
 
           <div class="now-playing">
-            <p class="track-state" id="track-state" aria-live="polite">Choose a playlist to begin</p>
-            <h2 id="player-heading">The floor is yours.</h2>
             <div class="answer-stage">
-              <div class="answer-placeholder" id="answer-placeholder" aria-hidden="true">?</div>
+              <div class="answer-placeholder" id="answer-placeholder">
+                <p class="track-state" id="track-state" aria-live="polite">Choose a playlist to begin</p>
+                <h2 id="player-heading">The floor is yours.</h2>
+                <span class="question-mark" aria-hidden="true">?</span>
+              </div>
               <div class="answer hidden" id="answer" aria-live="polite">
                 <span class="answer-label">THE ANSWER</span>
                 <strong id="answer-title"></strong>
