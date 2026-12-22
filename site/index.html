@@ -104,15 +104,15 @@
             </div>
           </div>
 
-          <div class="progress-wrap">
-            <label class="sr-only" for="seek-slider">Seek through the current song</label>
-            <input class="seek-slider" id="seek-slider" type="range" min="0" max="0" step="1000" value="0" disabled aria-valuetext="0:00 of 0:00">
-            <div class="time-row"><span id="elapsed-time">0:00</span><span id="duration-time">0:00</span></div>
-          </div>
-
-          <div class="transport-actions hidden" id="transport-controls" aria-label="Current song controls">
-            <button class="button button-control" id="pause-button" type="button" disabled>Pause</button>
-            <button class="button button-control" id="restart-button" type="button" disabled>↻ Start over</button>
+          <div class="transport-row hidden" id="transport-controls" aria-label="Current song controls">
+            <button class="button button-control pause-button" id="pause-button" type="button" disabled aria-label="Pause current song">
+              <svg class="play-pause-icon" id="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14" /></svg>
+            </button>
+            <div class="progress-wrap">
+              <label class="sr-only" for="seek-slider">Seek through the current song</label>
+              <input class="seek-slider" id="seek-slider" type="range" min="0" max="0" step="1000" value="0" disabled aria-valuetext="0:00 of 0:00">
+              <div class="time-row"><span id="elapsed-time">0:00</span><span id="duration-time">0:00</span></div>
+            </div>
           </div>
 
           <div class="player-actions">

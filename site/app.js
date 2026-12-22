@@ -28,6 +28,7 @@ const elements = {
   trackPosition: document.querySelector('#track-position'),
   trackState: document.querySelector('#track-state'),
   playerHeading: document.querySelector('#player-heading'),
+  pauseIcon: document.querySelector('#pause-icon'),
   answer: document.querySelector('#answer'),
   answerTitle: document.querySelector('#answer-title'),
   answerArtist: document.querySelector('#answer-artist'),
@@ -36,7 +37,6 @@ const elements = {
   durationTime: document.querySelector('#duration-time'),
   transportControls: document.querySelector('#transport-controls'),
   pauseButton: document.querySelector('#pause-button'),
-  restartButton: document.querySelector('#restart-button'),
   startButton: document.querySelector('#start-button'),
   revealButton: document.querySelector('#reveal-button'),
   playerMessage: document.querySelector('#player-message'),
@@ -74,7 +74,6 @@ elements.copyRedirect.addEventListener('click', copyRedirectUri);
 elements.playlistSelect.addEventListener('change', selectPlaylist);
 elements.startButton.addEventListener('click', startNextSong);
 elements.pauseButton.addEventListener('click', toggleCurrentTrack);
-elements.restartButton.addEventListener('click', restartCurrentTrack);
 elements.seekSlider.addEventListener('input', previewSeekPosition);
 elements.seekSlider.addEventListener('change', seekToSelectedPosition);
 elements.seekSlider.addEventListener('blur', cancelSeekPreview);
@@ -502,9 +501,11 @@ function updateTransportControls() {
   const hasTrack = Boolean(currentTrack);
   elements.transportControls.classList.toggle('hidden', !hasTrack);
   elements.pauseButton.disabled = !hasTrack || trackEnded || isFinishingTrack || isStartingTrack || isSeekPending || !player;
-  elements.pauseButton.textContent = trackIsPlaying ? 'Pause' : 'Resume';
   elements.pauseButton.setAttribute('aria-label', trackIsPlaying ? 'Pause current song' : 'Resume current song');
-  elements.restartButton.disabled = !hasTrack || isStartingTrack || isFinishingTrack || isSeekPending || !player;
+  elements.pauseButton.classList.toggle('is-paused', !trackIsPlaying);
+  elements.pauseIcon.innerHTML = trackIsPlaying
+    ? '<path d="M8 5v14M16 5v14" />'
+    : '<path d="m7 4 13 8-13 8z" />';
   elements.seekSlider.disabled = !hasTrack || !player || !lastTrackDuration || isStartingTrack || isSeekPending || isFinishingTrack || trackEnded;
   elements.seekSlider.max = String(lastTrackDuration);
 }
@@ -570,45 +571,6 @@ async function seekToSelectedPosition() {
   } finally {
     isSeekPending = false;
     updateTransportControls();
-  }
-}
-
-async function restartCurrentTrack() {
-  if (!currentTrack || !player || isStartingTrack || isFinishingTrack) return;
-  const wasEnded = trackEnded;
-  isStartingTrack = true;
-  updateTransportControls();
-  setPlayerMessage('Restarting the same song…');
-  try {
-    await player.seek(0);
-    await player.resume();
-    trackEnded = false;
-    isFinishingTrack = false;
-    trackIsPlaying = true;
-    lastTrackPosition = 0;
-    lastPlaybackObservationAt = Date.now();
-    hasSeenCurrentTrack = true;
-    elements.seekSlider.value = '0';
-    elements.seekSlider.style.setProperty('--seek-progress', '0%');
-    setText(elements.elapsedTime, '0:00');
-    elements.seekSlider.setAttribute('aria-valuetext', `0:00 of ${formatTime(lastTrackDuration)}`);
-    setText(elements.trackState, 'A new track is on');
-    setText(elements.playerHeading, 'Listen closely…');
-    elements.record.classList.add('is-spinning');
-    if (wasEnded) {
-      elements.revealButton.disabled = false;
-      elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
-      elements.startButton.disabled = true;
-    }
-    if (wasEnded) setPlayerMessage('Same song, from the top. Make your guess before revealing the answer.');
-    else setPlayerMessage('Back to the beginning. Make your guess before revealing the answer.');
-    startProgressPolling();
-  } catch (error) {
-    setPlayerMessage(`Could not restart the song: ${error.message}`);
-  } finally {
-    isStartingTrack = false;
-    if (isSeeking) cancelSeekPreview();
-    updateRoundUi();
   }
 }
 
@@ -772,6 +734,7 @@ async function finishCurrentTrack() {
     // The track can finish naturally while the pause request is in flight.
   } finally {
     isFinishingTrack = false;
+    updateTransportControls();
     updateRoundUi();
   }
 }
