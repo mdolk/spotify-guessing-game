@@ -392,7 +392,7 @@ function updateRoundUi() {
     elements.revealButton.innerHTML = isLastTrack
       ? 'Shuffle &amp; play again <span aria-hidden="true">↻</span>'
       : 'Play next song <span aria-hidden="true">→</span>';
-    elements.revealButton.disabled = !trackEnded || isStartingTrack || isFinishingTrack;
+    elements.revealButton.disabled = isStartingTrack || isFinishingTrack;
     elements.revealButton.setAttribute('aria-label', isLastTrack ? 'Shuffle and play this round again' : 'Play next song');
   }
   elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
@@ -617,7 +617,7 @@ async function startNextSong() {
     if (!player) setPlayerMessage('The browser player is still connecting. Try again in a moment.');
     return;
   }
-  if (nextTrackIndex >= shuffledTracks.length && trackEnded) {
+  if (nextTrackIndex >= shuffledTracks.length && (trackEnded || answerRevealed)) {
     shuffledTracks = shuffle(currentPlaylist.tracks);
     nextTrackIndex = 0;
     currentTrack = null;
@@ -778,7 +778,7 @@ async function finishCurrentTrack() {
 
 function handleRevealOrNext() {
   if (answerRevealed) {
-    if (trackEnded && !isStartingTrack && !isFinishingTrack) void startNextSong();
+    if (!isStartingTrack && !isFinishingTrack) void startNextSong();
     return;
   }
   revealAnswer();
