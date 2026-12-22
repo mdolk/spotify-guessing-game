@@ -56,6 +56,7 @@ let playlistLoadId = 0;
 let nextTrackIndex = 0;
 let currentTrack = null;
 let hasSeenCurrentTrack = false;
+let answerRevealed = false;
 let trackEnded = false;
 let isStartingTrack = false;
 let isFinishingTrack = false;
@@ -77,7 +78,7 @@ elements.restartButton.addEventListener('click', restartCurrentTrack);
 elements.seekSlider.addEventListener('input', previewSeekPosition);
 elements.seekSlider.addEventListener('change', seekToSelectedPosition);
 elements.seekSlider.addEventListener('blur', cancelSeekPreview);
-elements.revealButton.addEventListener('click', revealAnswer);
+elements.revealButton.addEventListener('click', handleRevealOrNext);
 elements.signOut.addEventListener('click', disconnectSpotify);
 
 function setText(element, value) {
@@ -381,6 +382,19 @@ function updateRoundUi() {
   const playerReady = Boolean(playerDeviceId);
   setText(elements.roundCount, total ? `${nextTrackIndex} / ${total} played` : '—');
   updateTransportControls();
+  const revealButtonAdvances = Boolean(answerRevealed && currentTrack);
+  elements.startButton.classList.toggle('hidden', revealButtonAdvances);
+  elements.revealButton.classList.toggle('hidden', !currentTrack);
+  elements.revealButton.classList.toggle('button-primary', revealButtonAdvances);
+  elements.revealButton.classList.toggle('button-quiet', !revealButtonAdvances);
+  if (revealButtonAdvances) {
+    const isLastTrack = nextTrackIndex >= total;
+    elements.revealButton.innerHTML = isLastTrack
+      ? 'Shuffle &amp; play again <span aria-hidden="true">↻</span>'
+      : 'Play next song <span aria-hidden="true">→</span>';
+    elements.revealButton.disabled = !trackEnded || isStartingTrack || isFinishingTrack;
+    elements.revealButton.setAttribute('aria-label', isLastTrack ? 'Shuffle and play this round again' : 'Play next song');
+  }
   elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
 
   if (!currentPlaylist) {
@@ -762,21 +776,33 @@ async function finishCurrentTrack() {
   }
 }
 
+function handleRevealOrNext() {
+  if (answerRevealed) {
+    if (trackEnded && !isStartingTrack && !isFinishingTrack) void startNextSong();
+    return;
+  }
+  revealAnswer();
+}
+
 function revealAnswer() {
-  if (!currentTrack) return;
+  if (!currentTrack || answerRevealed) return;
+  answerRevealed = true;
   setText(elements.answerTitle, currentTrack.title);
   setText(elements.answerArtist, currentTrack.artist);
   elements.answer.classList.remove('hidden');
-  elements.revealButton.disabled = true;
-  elements.revealButton.textContent = 'Answer revealed ✓';
+  updateRoundUi();
 }
 
 function resetPlayerPresentation() {
+  answerRevealed = false;
   isSeeking = false;
   isSeekPending = false;
   elements.answer.classList.add('hidden');
   elements.revealButton.classList.add('hidden');
+  elements.revealButton.classList.remove('button-primary');
+  elements.revealButton.classList.add('button-quiet');
   elements.revealButton.disabled = false;
+  elements.revealButton.removeAttribute('aria-label');
   elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
   elements.record.classList.remove('is-spinning');
   elements.seekSlider.value = '0';
