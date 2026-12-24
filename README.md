@@ -1,6 +1,6 @@
 # Needle Drop
 
-A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. A large question mark stands in for the answer until it is revealed; the placeholder and answer share a fixed-size area so the controls stay put. Revealing the answer shows the title, artist, verified first-release year, and trivia, and changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Answers stay hidden until **Reveal answer** is pressed.
+A static Spotify-powered music guessing game. Songs are shuffled for each round and play in the browser. A large question mark stands in for the answer until it is revealed; the placeholder and answer share a fixed-size area so the controls stay put. Revealing the answer shows the title, artist, first-release year (or **Year unverified** when research is incomplete), and trivia, and changes that button into **Play next song** (or a reshuffle action at the end of the round), which can be used before the current song finishes. The **Only validated years** checkbox under the playlist selector is checked by default; uncheck it to include songs whose year is unverified. Changing the setting starts a fresh shuffled round. During or after a song, use the seek slider to jump to a section; seeking after the song ends resumes playback from that position. Pause/resume playback with the adjacent control. Answers stay hidden until **Reveal answer** is pressed.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ Playlist definitions are obfuscated JSON files under `site/playlists/`. Register
 }
 ```
 
-First create a **clear-text source file outside the repository** (for example, `/tmp/friday.clear.json`). Each track needs a Spotify URI, title, artist, its earliest official release year, and trivia to show after revealing the answer:
+First create a **clear-text source file outside the repository** (for example, `/tmp/friday.clear.json`). Each track needs a Spotify URI, title, artist, and trivia to show after revealing the answer. Include `firstReleaseYear` when the earliest official release year is verified; otherwise omit it and the game will show **Year unverified**. Provenance fields are optional:
 
 ```json
 {
@@ -60,7 +60,11 @@ First create a **clear-text source file outside the repository** (for example, `
       "title": "Bohemian Rhapsody",
       "artist": "Queen",
       "firstReleaseYear": 1975,
-      "trivia": "Queen built the song’s operatic middle from layers of vocal overdubs."
+      "trivia": "Queen built the song’s operatic middle from layers of vocal overdubs.",
+      "firstReleaseYearSourceUrl": "https://www.example.org/song-release-history",
+      "releaseYearEvidence": "Source identifies the 1975 original single release.",
+      "triviaSource": "Music history reference",
+      "triviaSourceUrl": "https://www.example.org/song-trivia"
     }
   ]
 }
@@ -74,7 +78,7 @@ python3 scripts/encode_playlist.py < /tmp/friday.clear.json > site/playlists/fri
 
 Then add its readable name and filename to `site/playlists/index.json` as shown above. The encoder emits a versioned wrapper containing base64 of the UTF-8 JSON bytes XORed with the repeating key `needle-drop-v1`; the app decodes it in the browser. The key and decoder are public, so this only discourages casual spoilers—it is not encryption or protection for sensitive information.
 
-Use a Spotify track URI (`spotify:track:…`), an `open.spotify.com/track/…` link, or the 22-character track ID. Duplicate track URIs are rejected. Set `firstReleaseYear` to the song’s **earliest official release** (including an earlier single release), not a copyright notice or a reissue/remaster/compilation date. Spotify album release dates can refer to later editions, so verify this year from a reliable source. The sample playlist includes years and trivia and can be replaced or removed.
+Use a Spotify track URI (`spotify:track:…`), an `open.spotify.com/track/…` link, or the 22-character track ID. Duplicate track URIs are rejected. Set `firstReleaseYear` to the song’s **earliest official release** (including an earlier single release), not a copyright notice or a reissue/remaster/compilation date. Spotify album release dates can refer to later editions, so verify this year from a reliable source. If research cannot verify the year, omit `firstReleaseYear`; the game displays **Year unverified**. The optional `firstReleaseYearSourceUrl`, `releaseYearEvidence`, `triviaSource`, and `triviaSourceUrl` fields preserve research provenance in the encoded payload. The sample playlist includes years and trivia and can be replaced or removed.
 
 Tracks are shuffled when a playlist is selected. Every entry is played once per round. Once the playlist is exhausted, **Shuffle & play again** creates a new order. Titles, artists, years, and trivia are obfuscated in the public files, but anyone can decode them using the published app code and key; this is a casual-spoiler deterrent, not a way to keep answers secret.
 

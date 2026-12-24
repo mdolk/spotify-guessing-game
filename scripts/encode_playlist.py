@@ -24,8 +24,11 @@ def main():
         if "trivia" in track and not isinstance(track["trivia"], str):
             raise SystemExit(f"Track {index} trivia must be a string when provided.")
         year = track.get("firstReleaseYear")
-        if not isinstance(year, int) or isinstance(year, bool) or not 1877 <= year <= date.today().year:
-            raise SystemExit(f"Track {index} needs a numeric firstReleaseYear (for example, 1975).")
+        if year is not None and (not isinstance(year, int) or isinstance(year, bool) or not 1877 <= year <= date.today().year):
+            raise SystemExit(f"Track {index} firstReleaseYear must be a numeric year (for example, 1975) when provided.")
+        for field in ("firstReleaseYearSourceUrl", "releaseYearEvidence", "triviaSource", "triviaSourceUrl"):
+            if field in track and not isinstance(track[field], str):
+                raise SystemExit(f"Track {index} {field} must be a string when provided.")
 
     raw = json.dumps(playlist, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     obfuscated = bytes(byte ^ KEY[index % len(KEY)] for index, byte in enumerate(raw))

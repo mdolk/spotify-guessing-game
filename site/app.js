@@ -22,6 +22,7 @@ const elements = {
   gameView: document.querySelector('#game-view'),
   signOut: document.querySelector('#sign-out-button'),
   playlistSelect: document.querySelector('#playlist-select'),
+  validatedYearsOnly: document.querySelector('#validated-years-only'),
   playlistHelp: document.querySelector('#playlist-help'),
   roundCount: document.querySelector('#round-count'),
   deviceStatus: document.querySelector('#device-status'),
@@ -55,6 +56,7 @@ let pollTimer;
 let currentPlaylist = null;
 let shuffledTracks = [];
 let playlistLoadId = 0;
+let roundFilterUpdateId = 0;
 let nextTrackIndex = 0;
 let currentTrack = null;
 let hasSeenCurrentTrack = false;
@@ -74,6 +76,7 @@ elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
 elements.connectForm.addEventListener('submit', connectToSpotify);
 elements.copyRedirect.addEventListener('click', copyRedirectUri);
 elements.playlistSelect.addEventListener('change', selectPlaylist);
+elements.validatedYearsOnly.addEventListener('change', applyYearFilterToCurrentRound);
 elements.startButton.addEventListener('click', startNextSong);
 elements.pauseButton.addEventListener('click', toggleCurrentTrack);
 elements.seekSlider.addEventListener('input', previewSeekPosition);
@@ -93,6 +96,58 @@ function setConnectMessage(message, isError = true) {
 
 function setPlayerMessage(message) {
   setText(elements.playerMessage, message);
+}
+
+function tracksForCurrentFilter(tracks) {
+  return elements.validatedYearsOnly.checked
+    ? tracks.filter(track => Number.isInteger(track.firstReleaseYear))
+    : [...tracks];
+}
+
+function updatePlaylistHelp() {
+  if (!currentPlaylist) {
+    setText(elements.playlistHelp, 'Choose a playlist to shuffle a new round.');
+    return;
+  }
+  const verifiedCount = currentPlaylist.tracks.filter(track => Number.isInteger(track.firstReleaseYear)).length;
+  setText(elements.playlistHelp, elements.validatedYearsOnly.checked
+    ? `${verifiedCount} of ${currentPlaylist.tracks.length} songs have a validated release year.`
+    : `${currentPlaylist.tracks.length} songs available; unverified years are labeled when revealed.`);
+}
+
+async function applyYearFilterToCurrentRound() {
+  if (!currentPlaylist) return;
+
+  const thisUpdateId = ++roundFilterUpdateId;
+  const playlistAtStart = currentPlaylist;
+  const thisPlaylistLoadId = playlistLoadId;
+  window.clearInterval(pollTimer);
+  if (currentTrack && !trackEnded) {
+    try { await player?.pause(); } catch { /* The track may already be paused. */ }
+  }
+  if (thisUpdateId !== roundFilterUpdateId || thisPlaylistLoadId !== playlistLoadId || playlistAtStart !== currentPlaylist) return;
+
+  shuffledTracks = shuffle(tracksForCurrentFilter(currentPlaylist.tracks));
+  nextTrackIndex = 0;
+  currentTrack = null;
+  hasSeenCurrentTrack = false;
+  lastTrackPosition = 0;
+  lastTrackDuration = 0;
+  lastPlaybackObservationAt = 0;
+  trackIsPlaying = false;
+  trackEnded = false;
+  isFinishingTrack = false;
+  resetPlayerPresentation();
+  updatePlaylistHelp();
+
+  if (shuffledTracks.length === 0) {
+    setPlayerMessage('This playlist has no songs with a validated release year. Turn off the filter to play all songs.');
+  } else {
+    setPlayerMessage(elements.validatedYearsOnly.checked
+      ? 'Filtered round shuffled. Start the first verified song when you’re ready.'
+      : 'Full playlist shuffled. Start the first track when you’re ready.');
+  }
+  updateRoundUi();
 }
 
 async function copyRedirectUri() {
@@ -287,6 +342,7 @@ async function loadPlaylistManifest() {
 
 async function selectPlaylist() {
   const thisLoadId = ++playlistLoadId;
+  roundFilterUpdateId += 1;
   const selected = elements.playlistSelect.selectedOptions[0];
   if (!selected?.dataset.file) {
     if (currentTrack && !trackEnded) {
@@ -304,6 +360,7 @@ async function selectPlaylist() {
     trackEnded = false;
     isFinishingTrack = false;
     resetPlayerPresentation();
+    updatePlaylistHelp();
     updateRoundUi();
     return;
   }
@@ -322,12 +379,14 @@ async function selectPlaylist() {
     if (tracks.length === 0) throw new Error('This playlist does not contain any tracks.');
     if (thisLoadId !== playlistLoadId) return;
 
+    const tracksInRound = tracksForCurrentFilter(tracks);
+
     if (currentTrack && !trackEnded) {
       try { await player?.pause(); } catch { /* The player may already be paused. */ }
     }
     window.clearInterval(pollTimer);
     currentPlaylist = { id: selected.value, title: playlist.title || selected.textContent, tracks };
-    shuffledTracks = shuffle(tracks);
+    shuffledTracks = shuffle(tracksInRound);
     nextTrackIndex = 0;
     currentTrack = null;
     hasSeenCurrentTrack = false;
@@ -336,7 +395,12 @@ async function selectPlaylist() {
     trackIsPlaying = false;
     trackEnded = false;
     resetPlayerPresentation();
-    setPlayerMessage('Playlist shuffled. Start the first track when you’re ready.');
+    updatePlaylistHelp();
+    setPlayerMessage(elements.validatedYearsOnly.checked
+      ? (tracksInRound.length
+        ? 'Playlist filtered to songs with validated years. Start the first track when you’re ready.'
+        : 'No songs have a validated release year in this playlist. Turn off the filter to play all songs.')
+      : 'Playlist shuffled. Start the first track when you’re ready.');
     updateRoundUi();
   } catch (error) {
     if (thisLoadId !== playlistLoadId) return;
@@ -356,18 +420,27 @@ function validateTracks(value) {
     if (seen.has(uri)) throw new Error(`The playlist contains the same track more than once (${track.title}).`);
     seen.add(uri);
     const year = track.firstReleaseYear;
-    if (!Number.isInteger(year) || year < 1877 || year > new Date().getFullYear()) {
-      throw new Error(`Track ${index + 1} needs a valid numeric firstReleaseYear (four-digit year).`);
+    if (year !== undefined && year !== null && (!Number.isInteger(year) || year < 1877 || year > new Date().getFullYear())) {
+      throw new Error(`Track ${index + 1} firstReleaseYear must be a valid four-digit year when provided.`);
     }
     if (track.trivia !== undefined && typeof track.trivia !== 'string') {
       throw new Error(`Track ${index + 1} trivia must be a string when provided.`);
+    }
+    for (const field of ['firstReleaseYearSourceUrl', 'releaseYearEvidence', 'triviaSource', 'triviaSourceUrl']) {
+      if (track[field] !== undefined && typeof track[field] !== 'string') {
+        throw new Error(`Track ${index + 1} ${field} must be a string when provided.`);
+      }
     }
     return {
       uri,
       title: track.title.trim(),
       artist: track.artist.trim(),
-      firstReleaseYear: year,
+      ...(Number.isInteger(year) ? { firstReleaseYear: year } : {}),
       trivia: typeof track.trivia === 'string' ? track.trivia.trim() : '',
+      ...(typeof track.firstReleaseYearSourceUrl === 'string' ? { firstReleaseYearSourceUrl: track.firstReleaseYearSourceUrl.trim() } : {}),
+      ...(typeof track.releaseYearEvidence === 'string' ? { releaseYearEvidence: track.releaseYearEvidence.trim() } : {}),
+      ...(typeof track.triviaSource === 'string' ? { triviaSource: track.triviaSource.trim() } : {}),
+      ...(typeof track.triviaSourceUrl === 'string' ? { triviaSourceUrl: track.triviaSourceUrl.trim() } : {}),
     };
   });
 }
@@ -437,6 +510,12 @@ function updateRoundUi() {
     setText(elements.startButton, 'Choose a playlist →');
     elements.startButton.disabled = true;
     setText(elements.trackPosition, 'READY WHEN YOU ARE');
+    return;
+  }
+  if (total === 0) {
+    setText(elements.startButton, 'No songs in this round');
+    elements.startButton.disabled = true;
+    setText(elements.trackPosition, '0 SONGS IN THE MIX');
     return;
   }
   if (isFinishingTrack) {
@@ -627,7 +706,7 @@ async function startNextSong() {
     return;
   }
   if (nextTrackIndex >= shuffledTracks.length && (trackEnded || answerRevealed)) {
-    shuffledTracks = shuffle(currentPlaylist.tracks);
+    shuffledTracks = shuffle(tracksForCurrentFilter(currentPlaylist.tracks));
     nextTrackIndex = 0;
     currentTrack = null;
     trackEnded = false;
@@ -795,7 +874,9 @@ function revealAnswer() {
   if (!currentTrack || answerRevealed) return;
   answerRevealed = true;
   setText(elements.answerTitle, currentTrack.title);
-  setText(elements.answerYear, String(currentTrack.firstReleaseYear));
+  setText(elements.answerYear, Number.isInteger(currentTrack.firstReleaseYear)
+    ? String(currentTrack.firstReleaseYear)
+    : 'Year unverified');
   setText(elements.answerArtist, currentTrack.artist);
   setText(elements.answerTrivia, currentTrack.trivia);
   elements.answer.classList.remove('hidden');

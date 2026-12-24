@@ -4,6 +4,11 @@
       "id": "sample",
       "title": "Sample round",
       "file": "sample.json"
+    },
+    {
+      "id": "hitster-sweden",
+      "title": "HITSTER - Sweden",
+      "file": "hitster-sweden.json"
     }
   ]
 }
