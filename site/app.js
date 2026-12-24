@@ -359,15 +359,15 @@ function validateTracks(value) {
     if (!Number.isInteger(year) || year < 1877 || year > new Date().getFullYear()) {
       throw new Error(`Track ${index + 1} needs a valid numeric firstReleaseYear (four-digit year).`);
     }
-    if (typeof track.trivia !== 'string' || !track.trivia.trim()) {
-      throw new Error(`Track ${index + 1} needs a trivia field.`);
+    if (track.trivia !== undefined && typeof track.trivia !== 'string') {
+      throw new Error(`Track ${index + 1} trivia must be a string when provided.`);
     }
     return {
       uri,
       title: track.title.trim(),
       artist: track.artist.trim(),
       firstReleaseYear: year,
-      trivia: track.trivia.trim(),
+      trivia: typeof track.trivia === 'string' ? track.trivia.trim() : '',
     };
   });
 }

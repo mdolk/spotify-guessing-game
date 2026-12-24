@@ -19,8 +19,10 @@ def main():
         if not isinstance(track, dict):
             raise SystemExit(f"Track {index} must be a JSON object.")
         if not all(isinstance(track.get(field), str) and track[field].strip()
-                   for field in ("uri", "title", "artist", "trivia")):
-            raise SystemExit(f"Track {index} needs non-empty uri, title, artist, and trivia fields.")
+                   for field in ("uri", "title", "artist")):
+            raise SystemExit(f"Track {index} needs non-empty uri, title, and artist fields.")
+        if "trivia" in track and not isinstance(track["trivia"], str):
+            raise SystemExit(f"Track {index} trivia must be a string when provided.")
         year = track.get("firstReleaseYear")
         if not isinstance(year, int) or isinstance(year, bool) or not 1877 <= year <= date.today().year:
             raise SystemExit(f"Track {index} needs a numeric firstReleaseYear (for example, 1975).")

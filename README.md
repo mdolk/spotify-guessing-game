@@ -78,6 +78,22 @@ Use a Spotify track URI (`spotify:track:…`), an `open.spotify.com/track/…` l
 
 Tracks are shuffled when a playlist is selected. Every entry is played once per round. Once the playlist is exhausted, **Shuffle & play again** creates a new order. Titles, artists, years, and trivia are obfuscated in the public files, but anyone can decode them using the published app code and key; this is a casual-spoiler deterrent, not a way to keep answers secret.
 
+### Spotify MCP for playlist creation
+
+The [spotify-mcp server](https://github.com/darrenjaworski/spotify-mcp) is a useful tool when researching tracks and creating Spotify playlists. Its search tool can find candidate tracks and Spotify URIs. Search is rate-limited, so make one request at a time and avoid parallel retries. A `429` response means stop and honor the server's retry delay.
+
+To check the current search response directly, run this one-request MCP probe in a shell with your Spotify app credentials. This performs a real Spotify search—it is not a passive status check and may count against the rate limit. Replace the example credentials locally; do not commit real credentials or paste them into chat. The redirect URI must also be registered for your Spotify app:
+
+```bash
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spotify_search","arguments":{"query":"Daft Punk","type":"track","limit":5}}}\n' | \
+SPOTIFY_CLIENT_ID="your_id" \
+SPOTIFY_CLIENT_SECRET="your_secret" \
+SPOTIFY_REDIRECT_URI="http://127.0.0.1:3000/callback" \
+npx -y @darrenjaws/spotify-mcp
+```
+
+If the probe reports a rate limit, do not immediately rerun it; wait for the indicated cooldown before searching again.
+
 ## Local preview
 
 Because the app fetches JSON files and Spotify OAuth requires a registered web redirect, opening `site/index.html` directly as a `file://` URL is not supported. For a local preview, use a local static web server and register a callback URL Spotify accepts (HTTPS or a loopback address such as `http://127.0.0.1`) in the app settings. The deployed GitHub Pages site is the intended setup.
