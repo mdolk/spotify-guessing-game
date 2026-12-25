@@ -105,6 +105,12 @@ If the probe reports a rate limit, do not immediately rerun it; wait for the ind
 
 Because the app fetches JSON files and Spotify OAuth requires a registered web redirect, opening `site/index.html` directly as a `file://` URL is not supported. For a local preview, use a local static web server and register a callback URL Spotify accepts (HTTPS or a loopback address such as `http://127.0.0.1`) in the app settings. The deployed GitHub Pages site is the intended setup.
 
+Run the UI and playback state-transition tests with:
+
+```sh
+node --test site/state-machines.test.mjs
+```
+
 ## Troubleshooting
 
 - **Redirect URI mismatch:** the URI in Spotify's app settings must exactly match the one shown on the connect screen, including path and trailing slash.

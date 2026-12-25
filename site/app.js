@@ -1,3 +1,5 @@
+import { createStateMachines, transition } from './state-machines.mjs';
+
 const CLIENT_ID_KEY = 'needleDrop.clientId';
 const TOKEN_KEY = 'needleDrop.token';
 const REFRESH_TOKEN_KEY = 'needleDrop.refreshToken';
@@ -11,6 +13,7 @@ const REQUIRED_SCOPES = [
   'user-read-playback-state',
   'user-modify-playback-state',
 ];
+const machines = createStateMachines();
 
 const elements = {
   connectView: document.querySelector('#connect-view'),
@@ -58,6 +61,8 @@ const appBase = new URL('./', window.location.href);
 const redirectUri = appBase.href;
 let accessToken = sessionStorage.getItem(TOKEN_KEY);
 let tokenExpiry = Number(sessionStorage.getItem(TOKEN_EXPIRY_KEY) || 0);
+let tokenRefreshPromise;
+let authRequestId = 0;
 let player;
 let playerDeviceId = '';
 let pollTimer;
@@ -65,21 +70,18 @@ let currentPlaylist = null;
 let playlistManifest = [];
 let shuffledTracks = [];
 let playlistLoadId = 0;
+let playbackRequestId = 0;
+let seekRequestId = 0;
+let toggleRequestId = 0;
+let pollRequestId = 0;
+let playbackAbortController;
 let nextTrackIndex = 0;
 let currentTrack = null;
-let hasSeenCurrentTrack = false;
-let answerRevealed = false;
-let trackEnded = false;
-let isStartingTrack = false;
-let isFinishingTrack = false;
+let appRequestId = 0;
+let spotifySdkRequestId = 0;
 let lastTrackPosition = 0;
 let lastTrackDuration = 0;
 let lastPlaybackObservationAt = 0;
-let trackIsPlaying = false;
-let isSeeking = false;
-let isSeekPending = false;
-let isBuildingRound = false;
-let restoreMetadataFocus = false;
 
 elements.redirectUri.textContent = redirectUri;
 elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
@@ -99,6 +101,67 @@ elements.metadataToggle.addEventListener('click', showTrackMetadata);
 elements.metadataClose.addEventListener('click', () => closeTrackMetadata());
 elements.metadataDialog.addEventListener('close', handleTrackMetadataClose);
 elements.signOut.addEventListener('click', disconnectSpotify);
+
+function setState(machine, next) {
+  return transition(machines, machine, next);
+}
+
+function isTrack(...states) {
+  return states.includes(machines.track);
+}
+
+function isPlaying() {
+  return isTrack('playing');
+}
+
+function isEnded() {
+  return isTrack('ended');
+}
+
+function isAnswerRevealed() {
+  return machines.answer === 'revealed';
+}
+
+function isSeekInProgress() {
+  return machines.seek === 'preview' || machines.seek === 'committing';
+}
+
+function hasCurrentTrack() {
+  return Boolean(currentTrack) && isTrack('starting', 'playing', 'paused', 'finishing', 'ended');
+}
+
+function renderView() {
+  elements.connectView.classList.toggle('hidden', machines.view !== 'connect');
+  elements.selectionView.classList.toggle('hidden', machines.view !== 'selection');
+  elements.gameView.classList.toggle('hidden', machines.view !== 'game');
+  elements.signOut.classList.toggle('hidden', machines.view === 'connect');
+}
+
+function renderAnswer() {
+  const revealed = isAnswerRevealed();
+  elements.answer.classList.toggle('hidden', !revealed);
+  elements.answerPlaceholder.classList.toggle('hidden', revealed);
+}
+
+function renderTrackPresentation() {
+  if (isTrack('starting', 'playing', 'paused')) {
+    setText(elements.trackState, 'A new track is on');
+    setText(elements.playerHeading, 'Listen closely…');
+  } else if (isTrack('finishing', 'ended')) {
+    setText(elements.trackState, 'Track complete');
+    setText(elements.playerHeading, 'What was that one?');
+  } else if (isTrack('failed')) {
+    setText(elements.trackState, 'Track could not start');
+    setText(elements.playerHeading, 'Ready to try again?');
+  } else {
+    setText(elements.trackState, 'Choose playlists to begin');
+    setText(elements.playerHeading, 'The floor is yours.');
+  }
+}
+
+function renderMetadataToggle(hasMetadata) {
+  elements.metadataToggle.classList.toggle('hidden', !hasMetadata || !isAnswerRevealed());
+}
 
 function setText(element, value) {
   element.textContent = value;
@@ -130,9 +193,9 @@ function updatePlaylistHelp(message) {
     const yearRange = years.length ? ` · ${Math.min(...years)}–${Math.max(...years)}` : '';
     setText(elements.playlistHelp, `${selected.length} playlist${selected.length === 1 ? '' : 's'} selected${yearRange}`);
   }
-  elements.startRoundButton.disabled = selected.length === 0 || isBuildingRound;
+  elements.startRoundButton.disabled = selected.length === 0 || machines.selection === 'loading' || machines.selection === 'building';
   elements.playlistList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
-    checkbox.disabled = isBuildingRound;
+    checkbox.disabled = machines.selection === 'loading' || machines.selection === 'building';
   });
 }
 
@@ -162,6 +225,9 @@ async function connectToSpotify(event) {
   const clientId = elements.clientId.value.trim();
   if (!clientId) return;
 
+  authRequestId += 1;
+  tokenRefreshPromise = undefined;
+  setState('auth', 'authorizing');
   localStorage.setItem(CLIENT_ID_KEY, clientId);
   setConnectMessage('Opening Spotify sign-in…', false);
   try {
@@ -183,6 +249,7 @@ async function connectToSpotify(event) {
     }).toString();
     window.location.assign(authorizeUrl);
   } catch (error) {
+    setState('auth', 'signed-out');
     setConnectMessage(error.message || 'Could not start Spotify sign-in. Use the app over HTTPS.');
   }
 }
@@ -206,15 +273,18 @@ function base64UrlEncode(bytes) {
 }
 
 async function handleAuthCallback() {
+  const thisAuthRequestId = ++authRequestId;
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
   const returnedState = params.get('state');
   const oauthError = params.get('error');
   if (!code && !oauthError) return;
 
+  setState('auth', 'callback');
   window.history.replaceState({}, document.title, redirectUri);
   if (oauthError) {
     clearOAuthAttempt();
+    setState('auth', 'signed-out');
     setConnectMessage(oauthError === 'access_denied' ? 'Spotify access was cancelled.' : `Spotify sign-in failed: ${oauthError}`);
     return;
   }
@@ -223,17 +293,20 @@ async function handleAuthCallback() {
   const verifier = sessionStorage.getItem(CODE_VERIFIER_KEY);
   clearOAuthAttempt();
   if (!expectedState || returnedState !== expectedState || !verifier) {
+    setState('auth', 'signed-out');
     setConnectMessage('Sign-in could not be verified. Please connect again.');
     return;
   }
 
   const clientId = localStorage.getItem(CLIENT_ID_KEY);
   if (!clientId) {
+    setState('auth', 'signed-out');
     setConnectMessage('Client ID is missing. Enter it and connect again.');
     return;
   }
 
   setConnectMessage('Finishing Spotify sign-in…', false);
+  setState('auth', 'exchanging');
   try {
     const response = await fetch('https://accounts.spotify.com/api/token', {
       method: 'POST',
@@ -247,9 +320,13 @@ async function handleAuthCallback() {
       }),
     });
     const data = await response.json();
+    if (thisAuthRequestId !== authRequestId || machines.auth !== 'exchanging') return;
     if (!response.ok) throw new Error(data.error_description || data.error || 'Spotify token exchange failed.');
     saveTokens(data);
+    setState('auth', 'authenticated');
   } catch (error) {
+    if (thisAuthRequestId !== authRequestId || machines.auth !== 'exchanging') return;
+    setState('auth', 'signed-out');
     setConnectMessage(error.message || 'Could not complete Spotify sign-in.');
   }
 }
@@ -265,60 +342,94 @@ function saveTokens(data) {
   sessionStorage.setItem(TOKEN_KEY, accessToken);
   sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(tokenExpiry));
   if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
+  if (machines.auth !== 'authenticated') setState('auth', 'authenticated');
 }
 
 async function getAccessToken() {
-  if (accessToken && Date.now() < tokenExpiry - 60_000) return accessToken;
+  if (accessToken && Date.now() < tokenExpiry - 60_000) {
+    if (machines.auth !== 'authenticated') setState('auth', 'authenticated');
+    return accessToken;
+  }
+  if (tokenRefreshPromise) return tokenRefreshPromise;
   const refreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY);
   const clientId = localStorage.getItem(CLIENT_ID_KEY);
-  if (!refreshToken || !clientId) throw new Error('Your Spotify session expired. Please connect again.');
-
-  const response = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-    }),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    clearTokens();
+  if (!refreshToken || !clientId) {
+    if (machines.auth !== 'expired') setState('auth', 'expired');
     throw new Error('Your Spotify session expired. Please connect again.');
   }
-  saveTokens(data);
-  return accessToken;
+
+  setState('auth', 'refreshing');
+  const thisAuthRequestId = ++authRequestId;
+  const refreshPromise = (async () => {
+    const response = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      }),
+    });
+    const data = await response.json();
+    if (thisAuthRequestId !== authRequestId) throw new Error('Spotify sign-in changed while the token was refreshing.');
+    if (!response.ok) {
+      clearTokens('expired');
+      throw new Error('Your Spotify session expired. Please connect again.');
+    }
+    saveTokens(data);
+    return accessToken;
+  })();
+  tokenRefreshPromise = refreshPromise;
+  try {
+    return await refreshPromise;
+  } catch (error) {
+    if (thisAuthRequestId === authRequestId && machines.auth === 'refreshing') setState('auth', 'expired');
+    throw error;
+  } finally {
+    if (tokenRefreshPromise === refreshPromise) tokenRefreshPromise = undefined;
+  }
 }
 
-function clearTokens() {
+function clearTokens(nextAuthState = 'signed-out') {
+  authRequestId += 1;
+  tokenRefreshPromise = undefined;
   accessToken = '';
   tokenExpiry = 0;
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+  if (machines.auth !== nextAuthState) setState('auth', nextAuthState);
 }
 
 async function showGame() {
-  elements.connectView.classList.add('hidden');
-  elements.signOut.classList.remove('hidden');
+  const thisAppRequestId = ++appRequestId;
+  setState('view', 'selection');
+  renderView();
   setConnectMessage('');
   await loadPlaylistManifest();
-  elements.selectionView.classList.remove('hidden');
+  if (thisAppRequestId !== appRequestId) return;
   await loadSpotifyPlayer();
 }
 
 async function loadPlaylistManifest() {
+  if (machines.selection !== 'loading') {
+    if (machines.selection === 'building') setState('selection', 'ready');
+    setState('selection', 'loading');
+  }
   elements.playlistList.replaceChildren(Object.assign(document.createElement('p'), {
     className: 'playlist-loading',
     textContent: 'Loading playlists…',
   }));
   elements.startRoundButton.disabled = true;
+  const thisLoadId = ++playlistLoadId;
+  if (machines.view === 'connect') return;
   try {
     const manifestUrl = new URL('playlists/index.json', appBase);
     const response = await fetch(manifestUrl);
+    if (thisLoadId !== playlistLoadId) return;
     if (!response.ok) throw new Error(`Playlist list returned HTTP ${response.status}.`);
     const manifest = await response.json();
+    if (thisLoadId !== playlistLoadId) return;
     if (!Array.isArray(manifest.playlists) || manifest.playlists.length === 0) {
       throw new Error('Add at least one playlist to playlists/index.json.');
     }
@@ -352,8 +463,11 @@ async function loadPlaylistManifest() {
       label.append(checkbox, details);
       elements.playlistList.append(label);
     }
+    setState('selection', 'ready');
     updatePlaylistHelp();
   } catch (error) {
+    if (thisLoadId !== playlistLoadId) return;
+    setState('selection', 'error');
     playlistManifest = [];
     const errorMessage = document.createElement('p');
     errorMessage.className = 'playlist-loading is-error';
@@ -365,16 +479,16 @@ async function loadPlaylistManifest() {
 
 async function startSelectedRound() {
   const selectedPlaylists = getSelectedPlaylists();
-  if (!selectedPlaylists.length || isBuildingRound) return;
+  if (!selectedPlaylists.length || machines.selection === 'building' || machines.selection === 'loading') return;
 
   const thisLoadId = ++playlistLoadId;
-  isBuildingRound = true;
+  setState('selection', 'building');
   updatePlaylistHelp('Preparing your playlist mix…');
-  window.clearInterval(pollTimer);
+  stopProgressPolling();
   let roundBuildError = '';
 
   try {
-    if (currentTrack && !trackEnded) {
+    if (currentTrack && !isTrack('ended', 'failed', 'idle')) {
       try { await player?.pause(); } catch { /* The player may already be paused. */ }
     }
 
@@ -403,43 +517,83 @@ async function startSelectedRound() {
     }
     const playlistTitles = selectedPlaylists.map(item => item.title);
     currentPlaylist = { ids: selectedPlaylists.map(item => item.id), title: playlistTitles.join(', '), tracks };
+    setState('round', 'ready');
     setText(elements.roundPlaylists, playlistTitles.join(' · '));
     shuffledTracks = shuffle(tracksInRound);
     nextTrackIndex = 0;
     currentTrack = null;
-    hasSeenCurrentTrack = false;
     lastTrackPosition = 0;
     lastTrackDuration = 0;
     lastPlaybackObservationAt = 0;
-    trackIsPlaying = false;
-    trackEnded = false;
-    isFinishingTrack = false;
+    setState('observation', 'unseen');
+    setState('track', 'idle');
+    setState('answer', 'hidden');
+    setState('seek', 'idle');
+    setState('selection', 'ready');
     resetPlayerPresentation();
-    elements.selectionView.classList.add('hidden');
-    elements.gameView.classList.remove('hidden');
+    setState('view', 'game');
+    renderView();
+    renderTrackPresentation();
     setPlayerMessage(`Shuffled ${tracksInRound.length} unique song${tracksInRound.length === 1 ? '' : 's'} from ${selectedPlaylists.length} playlist${selectedPlaylists.length === 1 ? '' : 's'}.`);
     updateRoundUi();
   } catch (error) {
-    if (thisLoadId === playlistLoadId) roundBuildError = error.message || 'Could not prepare this round.';
+    if (thisLoadId === playlistLoadId) {
+      currentPlaylist = null;
+      shuffledTracks = [];
+      currentTrack = null;
+      nextTrackIndex = 0;
+      if (machines.round !== 'empty') setState('round', 'empty');
+      if (machines.track !== 'idle') setState('track', 'idle');
+      setState('selection', 'error');
+      roundBuildError = error.message || 'Could not prepare this round.';
+    }
   } finally {
     if (thisLoadId === playlistLoadId) {
-      isBuildingRound = false;
+      if (machines.selection === 'building') setState('selection', 'ready');
       updatePlaylistHelp(roundBuildError);
     }
   }
 }
 
 async function returnToPlaylistSelection() {
+  if (machines.view !== 'game' || elements.backToSelection.disabled) return;
+  elements.backToSelection.disabled = true;
+  playbackRequestId += 1;
+  playbackAbortController?.abort();
+  playbackAbortController = undefined;
+  pollRequestId += 1;
+  seekRequestId += 1;
+  toggleRequestId += 1;
+  if (machines.transport === 'toggling') setState('transport', 'idle');
+  if (machines.metadataFocus === 'restore-toggle') setState('metadataFocus', 'none');
   ++playlistLoadId;
   closeTrackMetadata(false);
-  window.clearInterval(pollTimer);
-  if (currentTrack && !trackEnded) {
+  stopProgressPolling();
+  if (currentTrack && !isTrack('ended', 'failed', 'idle')) {
     try { await player?.pause(); } catch { /* The player may already be paused. */ }
   }
-  trackIsPlaying = false;
-  elements.gameView.classList.add('hidden');
-  elements.selectionView.classList.remove('hidden');
-  updateTransportControls();
+  if (currentTrack && machines.track === 'starting') setState('track', 'idle');
+  if (currentTrack && machines.track === 'finishing') setState('track', 'ended');
+  const selectionBusy = machines.selection === 'building';
+  if (machines.track === 'playing') setState('track', 'paused');
+  setState('view', 'selection');
+  if (selectionBusy) setState('selection', 'ready');
+  if (machines.round !== 'empty') setState('round', 'empty');
+  currentPlaylist = null;
+  currentTrack = null;
+  nextTrackIndex = 0;
+  shuffledTracks = [];
+  lastTrackPosition = 0;
+  lastTrackDuration = 0;
+  lastPlaybackObservationAt = 0;
+  setState('observation', 'unseen');
+  if (machines.track !== 'idle') setState('track', 'idle');
+  if (machines.answer !== 'hidden') setState('answer', 'hidden');
+  if (machines.seek !== 'idle') setState('seek', 'idle');
+  if (machines.transport === 'toggling') setState('transport', 'idle');
+  resetPlayerPresentation();
+  renderView();
+  updateRoundUi();
   updatePlaylistHelp();
 }
 
@@ -522,25 +676,32 @@ function shuffle(items) {
 function updateRoundUi() {
   const total = shuffledTracks.length;
   const remaining = Math.max(0, total - nextTrackIndex);
-  const playerReady = Boolean(playerDeviceId);
+  const playerReady = machines.spotify === 'ready';
+  const transportBusy = machines.transport === 'toggling' || isSeekInProgress();
+  elements.backToSelection.disabled = isTrack('starting') || transportBusy;
   setText(elements.roundCount, total ? `${nextTrackIndex} / ${total} played` : '—');
   updateTransportControls();
-  const revealButtonAdvances = Boolean(answerRevealed && currentTrack);
+  const hasTrack = hasCurrentTrack();
+  const revealButtonAdvances = Boolean(isAnswerRevealed() && hasTrack);
   elements.startButton.classList.toggle('hidden', revealButtonAdvances);
-  elements.revealButton.classList.toggle('hidden', !currentTrack);
+  elements.revealButton.classList.toggle('hidden', !hasTrack);
   elements.revealButton.classList.toggle('button-primary', revealButtonAdvances);
   elements.revealButton.classList.toggle('button-quiet', !revealButtonAdvances);
+  elements.revealButton.disabled = !hasTrack || isTrack('starting', 'finishing');
+  elements.revealButton.innerHTML = revealButtonAdvances
+    ? (nextTrackIndex >= total
+      ? 'Shuffle &amp; play again <span aria-hidden="true">↻</span>'
+      : 'Play next song <span aria-hidden="true">→</span>')
+    : 'Reveal answer <span aria-hidden="true">✦</span>';
   if (revealButtonAdvances) {
     const isLastTrack = nextTrackIndex >= total;
-    elements.revealButton.innerHTML = isLastTrack
-      ? 'Shuffle &amp; play again <span aria-hidden="true">↻</span>'
-      : 'Play next song <span aria-hidden="true">→</span>';
-    elements.revealButton.disabled = isStartingTrack || isFinishingTrack;
     elements.revealButton.setAttribute('aria-label', isLastTrack ? 'Shuffle and play this round again' : 'Play next song');
+  } else {
+    elements.revealButton.removeAttribute('aria-label');
   }
-  elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
+  elements.startButton.disabled = machines.round === 'empty' || isTrack('starting');
 
-  if (!currentPlaylist) {
+  if (machines.round === 'empty') {
     setText(elements.startButton, 'Choose playlists →');
     elements.startButton.disabled = true;
     setText(elements.trackPosition, 'READY WHEN YOU ARE');
@@ -552,30 +713,32 @@ function updateRoundUi() {
     setText(elements.trackPosition, '0 SONGS IN THE MIX');
     return;
   }
-  if (isFinishingTrack) {
+  if (isTrack('finishing')) {
     setText(elements.startButton, 'Stopping…');
     elements.startButton.disabled = true;
-  } else if (currentTrack && !trackEnded) {
+  } else if (hasTrack && !isEnded()) {
     setText(elements.startButton, 'Listening…');
     elements.startButton.disabled = true;
   } else if (nextTrackIndex === 0) {
     setText(elements.startButton, 'Start first song →');
-    elements.startButton.disabled = isStartingTrack;
+    elements.startButton.disabled = isTrack('starting');
   } else if (nextTrackIndex < total) {
-    setText(elements.startButton, trackEnded ? 'Start next song →' : 'Next song →');
-    elements.startButton.disabled = !trackEnded || isStartingTrack;
-  } else if (trackEnded) {
+    const trackCanAdvance = isTrack('ended', 'failed') || machines.round === 'complete';
+    setText(elements.startButton, trackCanAdvance ? 'Start next song →' : 'Next song →');
+    elements.startButton.disabled = !trackCanAdvance || isTrack('starting');
+  } else if (isEnded() || machines.round === 'complete') {
     setText(elements.startButton, 'Shuffle & play again ↻');
-    elements.startButton.disabled = isStartingTrack;
+    elements.startButton.disabled = isTrack('starting');
   } else {
     setText(elements.startButton, 'Round complete');
     elements.startButton.disabled = true;
   }
-
   if (!playerReady) {
     setText(elements.startButton, 'Waiting for player…');
     elements.startButton.disabled = true;
   }
+  if (transportBusy) elements.startButton.disabled = true;
+  elements.revealButton.disabled = !hasTrack || isTrack('starting', 'finishing') || transportBusy;
 
   if (currentTrack) {
     setText(elements.trackPosition, `TRACK ${nextTrackIndex} OF ${total}`);
@@ -585,137 +748,218 @@ function updateRoundUi() {
 }
 
 async function loadSpotifyPlayer() {
+  const thisAppRequestId = appRequestId;
   try {
     await getAccessToken();
-    if (window.Spotify?.Player) {
-      createSpotifyPlayer();
-      return;
-    }
-    setDeviceStatus('Loading player…', false);
-    window.onSpotifyWebPlaybackSDKReady = createSpotifyPlayer;
-    if (!document.querySelector('#spotify-player-sdk')) {
-      const script = document.createElement('script');
-      script.id = 'spotify-player-sdk';
-      script.src = 'https://sdk.scdn.co/spotify-player.js';
-      script.async = true;
-      script.onerror = () => setPlayerMessage('Could not load Spotify’s web player. Check your connection and reload.');
-      document.head.append(script);
-    }
+    if (thisAppRequestId !== appRequestId) return;
+    await reconnectSpotifyPlayer();
   } catch (error) {
+    if (thisAppRequestId !== appRequestId) return;
+    setDeviceStatus('Player setup failed', 'error');
     setPlayerMessage(error.message);
   }
 }
 
 function createSpotifyPlayer() {
-  if (player) return;
-  player = new window.Spotify.Player({
+  if (player || machines.view === 'connect') return;
+  setDeviceStatus('Connecting…', 'connecting');
+  const sdkPlayer = new window.Spotify.Player({
     name: 'Needle Drop',
     volume: 0.8,
     getOAuthToken: (callback) => {
       getAccessToken().then(callback).catch((error) => setPlayerMessage(error.message));
     },
   });
+  player = sdkPlayer;
 
-  player.addListener('ready', ({ device_id: deviceId }) => {
+  sdkPlayer.addListener('ready', ({ device_id: deviceId }) => {
+    if (player !== sdkPlayer) return;
     playerDeviceId = deviceId;
-    setDeviceStatus('Browser player ready', true);
+    setDeviceStatus('Browser player ready', 'ready');
     setPlayerMessage('Connected. Choose your playlist mix and start the first track.');
     updateRoundUi();
   });
-  player.addListener('not_ready', () => {
+  sdkPlayer.addListener('not_ready', () => {
+    if (player !== sdkPlayer) return;
     playerDeviceId = '';
-    setDeviceStatus('Reconnecting…', false);
+    setDeviceStatus('Reconnecting…', 'reconnecting');
     updateRoundUi();
   });
-  player.addListener('initialization_error', ({ message }) => setPlayerMessage(`Player setup failed: ${message}`));
-  player.addListener('authentication_error', ({ message }) => setPlayerMessage(`Spotify sign-in expired: ${message}`));
-  player.addListener('account_error', ({ message }) => setPlayerMessage(`Spotify Premium is required for browser playback: ${message}`));
-  player.addListener('playback_error', ({ message }) => setPlayerMessage(`Spotify playback error: ${message}`));
-  player.addListener('player_state_changed', (state) => {
+  sdkPlayer.addListener('initialization_error', ({ message }) => {
+    if (player !== sdkPlayer) return;
+    setDeviceStatus('Player setup failed', 'error');
+    setPlayerMessage(`Player setup failed: ${message}`);
+  });
+  sdkPlayer.addListener('authentication_error', ({ message }) => {
+    if (player !== sdkPlayer) return;
+    if (machines.auth !== 'expired') setState('auth', 'expired');
+    setDeviceStatus('Sign-in expired', 'error');
+    setPlayerMessage(`Spotify sign-in expired: ${message}`);
+  });
+  sdkPlayer.addListener('account_error', ({ message }) => {
+    if (player !== sdkPlayer) return;
+    setDeviceStatus('Spotify Premium required', 'error');
+    setPlayerMessage(`Spotify Premium is required for browser playback: ${message}`);
+  });
+  sdkPlayer.addListener('playback_error', ({ message }) => {
+    if (player !== sdkPlayer) return;
+    setPlayerMessage(`Spotify playback error: ${message}`);
+  });
+  sdkPlayer.addListener('player_state_changed', (state) => {
+    if (player !== sdkPlayer) return;
     inspectPlayerState(state);
   });
 
-  player.connect()
+  sdkPlayer.connect()
     .then((connected) => {
-      if (!connected) setPlayerMessage('Could not connect the Spotify browser player. Try reloading.');
+      if (player !== sdkPlayer) return;
+      if (!connected) {
+        setDeviceStatus('Could not connect', 'error');
+        setPlayerMessage('Could not connect the Spotify browser player. Try reloading.');
+      }
     })
-    .catch((error) => setPlayerMessage(`Could not connect the Spotify browser player: ${error.message}`));
+    .catch((error) => {
+      if (player !== sdkPlayer) return;
+      setDeviceStatus('Connection failed', 'error');
+      setPlayerMessage(`Could not connect the Spotify browser player: ${error.message}`);
+    });
 }
 
-function setDeviceStatus(message, isReady) {
+async function reconnectSpotifyPlayer() {
+  const thisSdkRequestId = ++spotifySdkRequestId;
+  if (machines.spotify === 'disconnected') setState('spotify', 'loading');
+  const previousPlayer = player;
+  player = null;
+  playerDeviceId = '';
+  if (previousPlayer) {
+    try { await previousPlayer.disconnect(); } catch { /* Create a new SDK instance even if cleanup fails. */ }
+  }
+  if (thisSdkRequestId !== spotifySdkRequestId || machines.view === 'connect') return;
+  if (window.Spotify?.Player) {
+    createSpotifyPlayer();
+    return;
+  }
+  setDeviceStatus('Loading player…', 'loading');
+  window.onSpotifyWebPlaybackSDKReady = () => {
+    if (thisSdkRequestId === spotifySdkRequestId) createSpotifyPlayer();
+  };
+  if (!document.querySelector('#spotify-player-sdk')) {
+    const script = document.createElement('script');
+    script.id = 'spotify-player-sdk';
+    script.src = 'https://sdk.scdn.co/spotify-player.js';
+    script.async = true;
+    script.onerror = () => {
+      if (thisSdkRequestId !== spotifySdkRequestId) return;
+      setDeviceStatus('Player failed to load', 'error');
+      setPlayerMessage('Could not load Spotify’s web player. Check your connection and reload.');
+    };
+    document.head.append(script);
+  }
+}
+
+function setDeviceStatus(message, state) {
+  setState('spotify', state);
   setText(elements.deviceStatus, message);
-  elements.deviceStatus.classList.toggle('is-ready', isReady);
+  elements.deviceStatus.classList.toggle('is-ready', machines.spotify === 'ready');
 }
 
 function updateTransportControls() {
-  const hasTrack = Boolean(currentTrack);
+  const hasTrack = hasCurrentTrack();
   elements.transportControls.classList.toggle('hidden', !hasTrack);
-  elements.pauseButton.disabled = !hasTrack || trackEnded || isFinishingTrack || isStartingTrack || isSeekPending || !player;
-  elements.pauseButton.setAttribute('aria-label', trackIsPlaying ? 'Pause current song' : 'Resume current song');
-  elements.pauseButton.classList.toggle('is-paused', !trackIsPlaying);
-  elements.pauseIcon.innerHTML = trackIsPlaying
+  elements.pauseButton.disabled = !hasTrack || !isTrack('playing', 'paused') || isSeekInProgress() || machines.transport === 'toggling' || !player || !playerDeviceId;
+  elements.pauseButton.setAttribute('aria-label', isPlaying() ? 'Pause current song' : 'Resume current song');
+  elements.pauseButton.classList.toggle('is-paused', !isPlaying());
+  elements.pauseIcon.innerHTML = isPlaying()
     ? '<path d="M8 5v14M16 5v14" />'
     : '<path d="m7 4 13 8-13 8z" />';
-  elements.seekSlider.disabled = !hasTrack || !player || !lastTrackDuration || isStartingTrack || isSeekPending || isFinishingTrack;
+  elements.seekSlider.disabled = !hasTrack || !player || machines.spotify !== 'ready' || !lastTrackDuration || !isTrack('playing', 'paused', 'ended') || isSeekInProgress();
   elements.seekSlider.max = String(lastTrackDuration);
 }
 
 async function toggleCurrentTrack() {
-  if (!currentTrack || !player || trackEnded || isFinishingTrack || isStartingTrack) return;
-  const wasPlaying = trackIsPlaying;
-  elements.pauseButton.disabled = true;
+  if (!currentTrack || !player || !isTrack('playing', 'paused') || machines.transport === 'toggling') return;
+  if (machines.spotify !== 'ready') return;
+  const wasPlaying = isPlaying();
+  const thisToggleRequestId = ++toggleRequestId;
+  const thisTrack = currentTrack;
+  setState('transport', 'toggling');
+  stopProgressPolling();
+  updateRoundUi();
   try {
     await player.togglePlay();
-    trackIsPlaying = !wasPlaying;
+    if (thisToggleRequestId !== toggleRequestId) return;
+    if (thisTrack !== currentTrack || !isTrack(wasPlaying ? 'playing' : 'paused')) {
+      setState('transport', 'idle');
+      return;
+    }
+    setState('track', wasPlaying ? 'paused' : 'playing');
+    setState('transport', 'idle');
     lastPlaybackObservationAt = Date.now();
-    if (trackIsPlaying) startProgressPolling();
-    updateTransportControls();
-    setPlayerMessage(trackIsPlaying ? 'Song resumed. Make your guess before revealing the answer.' : 'Song paused. Resume whenever you’re ready.');
+    if (isPlaying()) startProgressPolling();
+    else stopProgressPolling();
+    updateRoundUi();
+    setPlayerMessage(isPlaying() ? 'Song resumed. Make your guess before revealing the answer.' : 'Song paused. Resume whenever you’re ready.');
   } catch (error) {
-    trackIsPlaying = wasPlaying;
-    updateTransportControls();
+    if (thisToggleRequestId !== toggleRequestId) return;
+    if (thisTrack !== currentTrack || !isTrack(wasPlaying ? 'playing' : 'paused')) {
+      setState('transport', 'idle');
+      return;
+    }
+    setState('track', wasPlaying ? 'playing' : 'paused');
+    setState('transport', 'idle');
+    updateRoundUi();
     setPlayerMessage(`Could not ${wasPlaying ? 'pause' : 'resume'} the song: ${error.message}`);
+  } finally {
+    if (thisToggleRequestId === toggleRequestId && isPlaying() && machines.polling === 'stopped') startProgressPolling();
+    if (thisToggleRequestId === toggleRequestId) updateRoundUi();
   }
 }
 
 function previewSeekPosition() {
   if (!currentTrack || !lastTrackDuration) return;
-  isSeeking = true;
+  if (machines.seek === 'idle') setState('seek', 'preview');
   const position = Number(elements.seekSlider.value);
   elements.seekSlider.style.setProperty('--seek-progress', `${(position / lastTrackDuration) * 100}%`);
   elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(position)} of ${formatTime(lastTrackDuration)}`);
   setText(elements.elapsedTime, formatTime(position));
+  updateRoundUi();
 }
 
 function cancelSeekPreview() {
-  if (!isSeeking || isSeekPending) return;
-  isSeeking = false;
+  if (machines.seek !== 'preview') return;
+  setState('seek', 'idle');
   elements.seekSlider.value = String(lastTrackPosition);
   elements.seekSlider.style.setProperty('--seek-progress', `${lastTrackPosition / Math.max(1, lastTrackDuration) * 100}%`);
   elements.seekSlider.setAttribute('aria-valuetext', `${formatTime(lastTrackPosition)} of ${formatTime(lastTrackDuration)}`);
   setText(elements.elapsedTime, formatTime(lastTrackPosition));
+  updateRoundUi();
 }
 
 async function seekToSelectedPosition() {
-  if (!currentTrack || !player || !lastTrackDuration || isSeekPending) return;
+  if (machines.seek === 'preview') setState('seek', 'idle');
+  if (!currentTrack || !player || !lastTrackDuration || machines.seek === 'committing' || !isTrack('playing', 'paused', 'ended') || machines.spotify !== 'ready') {
+    updateRoundUi();
+    return;
+  }
   const position = Math.min(lastTrackDuration, Math.max(0, Number(elements.seekSlider.value)));
-  const resumeFromEnd = trackEnded;
-  isSeekPending = true;
-  updateTransportControls();
+  const resumeFromEnd = isEnded();
+  const thisSeekRequestId = ++seekRequestId;
+  setState('seek', 'committing');
+  updateRoundUi();
   try {
     await player.seek(position);
+    if (thisSeekRequestId !== seekRequestId) return;
     if (resumeFromEnd) await player.resume();
+    if (thisSeekRequestId !== seekRequestId) return;
     lastTrackPosition = position;
     lastPlaybackObservationAt = Date.now();
     if (resumeFromEnd) {
-      trackEnded = false;
-      isFinishingTrack = false;
-      trackIsPlaying = true;
-      setText(elements.trackState, 'A new track is on');
-      setText(elements.playerHeading, 'Listen closely…');
+      if (machines.round === 'complete') setState('round', 'in-progress');
+      setState('track', 'playing');
+      renderTrackPresentation();
       setPlayerMessage('Back in the song. Make your guess before revealing the answer.');
     }
-    isSeeking = false;
+    setState('seek', 'idle');
     elements.seekSlider.value = String(position);
     elements.seekSlider.style.setProperty('--seek-progress', `${(position / lastTrackDuration) * 100}%`);
     setText(elements.elapsedTime, formatTime(position));
@@ -723,83 +967,102 @@ async function seekToSelectedPosition() {
     if (!resumeFromEnd) setPlayerMessage(`Skipped to ${formatTime(position)}.`);
     if (resumeFromEnd) startProgressPolling();
   } catch (error) {
-    isSeeking = false;
+    if (thisSeekRequestId !== seekRequestId) return;
+    setState('seek', 'idle');
     elements.seekSlider.value = String(lastTrackPosition);
     elements.seekSlider.style.setProperty('--seek-progress', `${(lastTrackPosition / lastTrackDuration) * 100}%`);
     setText(elements.elapsedTime, formatTime(lastTrackPosition));
     setPlayerMessage(`Could not seek in the song: ${error.message}`);
+    if (resumeFromEnd && machines.track === 'ended') void finishCurrentTrack();
   } finally {
-    isSeekPending = false;
-    updateTransportControls();
+    if (thisSeekRequestId === seekRequestId) {
+      if (machines.seek !== 'idle') setState('seek', 'idle');
+      updateRoundUi();
+    }
   }
 }
 
 async function startNextSong() {
-  if (!currentPlaylist || isStartingTrack || !player) {
+  if (machines.round === 'empty' || isTrack('starting', 'finishing') || !player) {
     if (!player) setPlayerMessage('The browser player is still connecting. Try again in a moment.');
     return;
   }
-  if (nextTrackIndex >= shuffledTracks.length && (trackEnded || answerRevealed)) {
+  if (nextTrackIndex >= shuffledTracks.length && (isEnded() || isAnswerRevealed())) {
     shuffledTracks = shuffle(tracksForCurrentFilter(currentPlaylist.tracks));
     nextTrackIndex = 0;
+    setState('track', 'idle');
+    setState('round', 'ready');
     currentTrack = null;
-    trackEnded = false;
     resetPlayerPresentation();
   }
   if (nextTrackIndex >= shuffledTracks.length) return;
-  if (!playerDeviceId) {
+  if (machines.spotify !== 'ready' || !playerDeviceId) {
     setPlayerMessage('Waiting for Spotify’s browser player to become ready.');
     return;
   }
 
   const track = shuffledTracks[nextTrackIndex];
-  isStartingTrack = true;
-  elements.backToSelection.disabled = true;
-  isFinishingTrack = false;
-  trackEnded = false;
+  const thisPlaybackRequestId = ++playbackRequestId;
+  seekRequestId += 1;
+  toggleRequestId += 1;
+  if (machines.transport === 'toggling') setState('transport', 'idle');
+  playbackAbortController?.abort();
+  playbackAbortController = new AbortController();
+  const playbackSignal = playbackAbortController.signal;
+  stopProgressPolling();
+  setState('track', 'starting');
   currentTrack = track;
-  hasSeenCurrentTrack = false;
+  setState('observation', 'unseen');
   lastTrackPosition = 0;
   lastTrackDuration = 0;
   lastPlaybackObservationAt = 0;
-  trackIsPlaying = false;
+  setState('answer', 'hidden');
+  setState('seek', 'idle');
   resetPlayerPresentation();
-  setText(elements.playerHeading, 'Listen closely…');
-  setText(elements.trackState, 'A new track is on');
+  renderTrackPresentation();
   setText(elements.trackPosition, `TRACK ${nextTrackIndex + 1} OF ${shuffledTracks.length}`);
   setPlayerMessage('Starting the browser player…');
-  elements.revealButton.classList.remove('hidden');
-  elements.revealButton.disabled = false;
-  elements.startButton.disabled = true;
+  updateRoundUi();
 
   try {
     await player.activateElement();
+    if (thisPlaybackRequestId !== playbackRequestId) return;
     const token = await getAccessToken();
+    if (thisPlaybackRequestId !== playbackRequestId) return;
     const response = await fetch(`https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(playerDeviceId)}`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ uris: [track.uri] }),
+      signal: playbackSignal,
     });
+    if (thisPlaybackRequestId !== playbackRequestId) return;
     if (!response.ok) {
       const details = await response.json().catch(() => ({}));
       throw new Error(describePlaybackError(response.status, details));
     }
     nextTrackIndex += 1;
-    trackIsPlaying = true;
+    if (machines.round === 'ready') setState('round', 'in-progress');
+    else if (machines.round === 'complete') setState('round', 'in-progress');
+    setState('track', 'playing');
     lastPlaybackObservationAt = Date.now();
     setPlayerMessage('Make your guess before revealing the answer.');
     updateRoundUi();
     startProgressPolling();
   } catch (error) {
+    if (thisPlaybackRequestId !== playbackRequestId) return;
     currentTrack = null;
-    trackEnded = true;
-    elements.revealButton.classList.add('hidden');
+    setState('track', 'failed');
+    renderTrackPresentation();
+    if (nextTrackIndex >= shuffledTracks.length && machines.round === 'in-progress') {
+      setState('round', 'complete');
+    }
     setPlayerMessage(`${error.message || 'Could not start this track.'} Try starting again when the player is ready.`);
     updateRoundUi();
   } finally {
-    isStartingTrack = false;
-    elements.backToSelection.disabled = false;
-    updateRoundUi();
+    if (thisPlaybackRequestId === playbackRequestId) {
+      playbackAbortController = undefined;
+      updateRoundUi();
+    }
   }
 }
 
@@ -812,22 +1075,37 @@ function describePlaybackError(status, details) {
 }
 
 function startProgressPolling() {
-  window.clearInterval(pollTimer);
+  stopProgressPolling();
+  setState('polling', 'running');
+  const thisPollRequestId = ++pollRequestId;
   pollTimer = window.setInterval(async () => {
-    if (!player || !currentTrack || trackEnded) return;
+    if (thisPollRequestId !== pollRequestId || machines.polling !== 'running' || !player || !currentTrack || isEnded()) return;
+    setState('polling', 'checking');
     try {
       const state = await player.getCurrentState();
+      if (thisPollRequestId !== pollRequestId) return;
       inspectPlayerState(state);
     } catch {
       // SDK events remain a fallback if polling is temporarily unavailable.
+    } finally {
+      if (thisPollRequestId === pollRequestId && machines.polling === 'checking') {
+        setState('polling', 'running');
+      }
     }
   }, 400);
 }
 
+function stopProgressPolling() {
+  pollRequestId += 1;
+  window.clearInterval(pollTimer);
+  pollTimer = undefined;
+  if (machines.polling !== 'stopped') setState('polling', 'stopped');
+}
+
 function inspectPlayerState(state) {
   if (!state) {
-    const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
-    if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 350) {
+    const estimatedPosition = lastTrackPosition + (isPlaying() ? Date.now() - lastPlaybackObservationAt : 0);
+    if (currentTrack && machines.observation === 'seen' && isPlaying() && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 350) {
       void finishCurrentTrack();
     }
     updateTransportControls();
@@ -841,18 +1119,24 @@ function inspectPlayerState(state) {
     void finishCurrentTrack();
     return;
   }
+  if (currentTrack && machines.observation === 'seen' && stateTrack?.uri && stateTrack.uri !== currentTrack.uri && isTrack('playing', 'paused')) {
+    void finishCurrentTrack();
+    return;
+  }
   if (currentTrack && stateTrack?.uri === currentTrack.uri) {
-    hasSeenCurrentTrack = true;
-    if (!isSeeking && !isSeekPending && trackIsPlaying && state.paused && duration > 0 && position >= duration - 250) {
+    if (machines.observation === 'unseen') setState('observation', 'seen');
+    if (machines.seek === 'idle' && isPlaying() && state.paused && duration > 0 && position >= duration - 250) {
       void finishCurrentTrack();
     }
     if (duration > 0) lastTrackDuration = duration;
-    if (!isSeeking && !isSeekPending && (position > lastTrackPosition || !state.paused || state.paused && !trackIsPlaying)) {
+    if (!isSeekInProgress() && (position > lastTrackPosition || !state.paused || state.paused && isPlaying())) {
       lastTrackPosition = position;
     }
-    trackIsPlaying = !state.paused;
+    if (!isTrack('starting', 'finishing', 'ended', 'failed') && isTrack('playing', 'paused')) {
+      setState('track', state.paused ? 'paused' : 'playing');
+    }
     lastPlaybackObservationAt = Date.now();
-    if (!isSeeking && !isSeekPending) {
+    if (!isSeekInProgress()) {
       const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
       elements.seekSlider.max = String(duration);
       elements.seekSlider.value = String(position);
@@ -861,54 +1145,65 @@ function inspectPlayerState(state) {
       setText(elements.elapsedTime, formatTime(position));
     }
     setText(elements.durationTime, formatTime(duration));
-    trackIsPlaying = !state.paused;
     updateTransportControls();
+    if (machines.transport !== 'toggling' && isPlaying() && machines.polling === 'stopped') startProgressPolling();
+    if (state.paused && machines.polling === 'running') stopProgressPolling();
 
     return;
   }
 
-  if (currentTrack && hasSeenCurrentTrack && trackIsPlaying && stateTrack && stateTrack.uri !== currentTrack.uri) {
+  if (isTrack('starting')) {
+    updateTransportControls();
+    return;
+  }
+
+  if (currentTrack && machines.observation === 'seen' && isPlaying() && stateTrack && stateTrack.uri !== currentTrack.uri) {
     void finishCurrentTrack();
     return;
   }
-  const estimatedPosition = lastTrackPosition + (trackIsPlaying ? Date.now() - lastPlaybackObservationAt : 0);
-  if (!isSeeking && !isSeekPending && currentTrack && hasSeenCurrentTrack && trackIsPlaying && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 150) {
+  const estimatedPosition = lastTrackPosition + (isPlaying() ? Date.now() - lastPlaybackObservationAt : 0);
+  if (!isSeekInProgress() && currentTrack && machines.observation === 'seen' && isPlaying() && lastTrackDuration > 0 && estimatedPosition >= lastTrackDuration - 150) {
     void finishCurrentTrack();
   }
 }
 
 async function finishCurrentTrack() {
-  if (trackEnded) return;
-  trackEnded = true;
-  isFinishingTrack = true;
-  trackIsPlaying = false;
-  window.clearInterval(pollTimer);
+  if (isTrack('ended', 'finishing', 'idle', 'failed') || machines.view !== 'game') return;
+  const thisTrack = currentTrack;
+  const thisPlaybackRequestId = playbackRequestId;
+  setState('track', 'finishing');
+  if (nextTrackIndex >= shuffledTracks.length && machines.round === 'in-progress') {
+    setState('round', 'complete');
+  }
+  stopProgressPolling();
   updateTransportControls();
-  setText(elements.trackState, 'Track complete');
-  setText(elements.playerHeading, 'What was that one?');
+  updateRoundUi();
+  renderTrackPresentation();
   setPlayerMessage(nextTrackIndex < shuffledTracks.length ? 'The music has stopped. Start the next song when everyone is ready.' : 'Round complete. Shuffle for another listen when you’re ready.');
   try {
     await player?.pause();
   } catch {
     // The track can finish naturally while the pause request is in flight.
   } finally {
-    isFinishingTrack = false;
+    if (thisTrack === currentTrack && thisPlaybackRequestId === playbackRequestId && machines.track === 'finishing' && machines.view === 'game') {
+      setState('track', 'ended');
+    }
     updateTransportControls();
     updateRoundUi();
   }
 }
 
 function handleRevealOrNext() {
-  if (answerRevealed) {
-    if (!isStartingTrack && !isFinishingTrack) void startNextSong();
+  if (isAnswerRevealed()) {
+    if (!isTrack('starting', 'finishing')) void startNextSong();
     return;
   }
   revealAnswer();
 }
 
 function revealAnswer() {
-  if (!currentTrack || answerRevealed) return;
-  answerRevealed = true;
+  if (!currentTrack || isAnswerRevealed()) return;
+  setState('answer', 'revealed');
   setText(elements.answerTitle, currentTrack.title);
   setText(elements.answerYear, Number.isInteger(currentTrack.firstReleaseYear)
     ? String(currentTrack.firstReleaseYear)
@@ -921,14 +1216,13 @@ function revealAnswer() {
     currentTrack.triviaSource,
     currentTrack.triviaSourceUrl,
   ].some(value => typeof value === 'string' && value.trim());
-  elements.metadataToggle.classList.toggle('hidden', !hasMetadata);
-  elements.answer.classList.remove('hidden');
-  elements.answerPlaceholder.classList.add('hidden');
+  renderMetadataToggle(hasMetadata);
+  renderAnswer();
   updateRoundUi();
 }
 
 function showTrackMetadata() {
-  if (!answerRevealed || !currentTrack) return;
+  if (!isAnswerRevealed() || !currentTrack) return;
 
   const fields = [
     ['Release-year source', currentTrack.firstReleaseYearSourceUrl, true],
@@ -943,8 +1237,9 @@ function showTrackMetadata() {
   });
   if (!elements.metadataList.childElementCount || elements.metadataDialog.open) return;
 
-  restoreMetadataFocus = true;
   elements.metadataDialog.showModal();
+  setState('metadataFocus', 'restore-toggle');
+  setState('metadata', 'open');
   elements.metadataClose.focus();
 }
 
@@ -975,37 +1270,35 @@ function isSafeMetadataUrl(value) {
 }
 
 function closeTrackMetadata(shouldRestoreFocus = true) {
-  restoreMetadataFocus = shouldRestoreFocus;
+  if (machines.metadata === 'open') {
+    setState('metadataFocus', shouldRestoreFocus && isAnswerRevealed() ? 'restore-toggle' : 'none');
+    setState('metadata', 'closed');
+  }
   if (elements.metadataDialog.open) {
     elements.metadataDialog.close();
-  } else {
-    restoreMetadataFocus = false;
   }
 }
 
 function handleTrackMetadataClose() {
-  if (restoreMetadataFocus && answerRevealed && !elements.metadataToggle.classList.contains('hidden')) {
+  if (machines.metadataFocus === 'restore-toggle' && isAnswerRevealed() && !elements.metadataToggle.classList.contains('hidden')) {
     elements.metadataToggle.focus();
   }
-  restoreMetadataFocus = false;
+  if (machines.metadataFocus === 'restore-toggle') setState('metadataFocus', 'none');
+  if (machines.metadata === 'open') setState('metadata', 'closed');
+  if (machines.view !== 'game' && machines.metadataDialog.open) elements.metadataDialog.close();
 }
 
 function resetPlayerPresentation() {
   closeTrackMetadata(false);
-  answerRevealed = false;
-  isSeeking = false;
-  isSeekPending = false;
+  if (machines.answer === 'revealed') setState('answer', 'hidden');
+  if (machines.seek !== 'idle') setState('seek', 'idle');
   elements.answerTitle.textContent = '';
   elements.answerYear.textContent = '';
   elements.answerArtist.textContent = '';
   elements.answerTrivia.textContent = '';
-  elements.metadataToggle.classList.add('hidden');
+  renderMetadataToggle(false);
   elements.metadataList.replaceChildren();
-  elements.answerPlaceholder.classList.remove('hidden');
-  elements.answer.classList.add('hidden');
-  elements.revealButton.classList.add('hidden');
-  elements.revealButton.classList.remove('button-primary');
-  elements.revealButton.classList.add('button-quiet');
+  renderAnswer();
   elements.revealButton.disabled = false;
   elements.revealButton.removeAttribute('aria-label');
   elements.revealButton.innerHTML = 'Reveal answer <span aria-hidden="true">✦</span>';
@@ -1016,8 +1309,7 @@ function resetPlayerPresentation() {
   setText(elements.elapsedTime, '0:00');
   setText(elements.durationTime, '0:00');
   if (!currentTrack) {
-    setText(elements.trackState, 'Choose playlists to begin');
-    setText(elements.playerHeading, 'The floor is yours.');
+    renderTrackPresentation();
     setText(elements.trackPosition, 'READY WHEN YOU ARE');
   }
 }
@@ -1028,19 +1320,74 @@ function formatTime(milliseconds) {
 }
 
 async function disconnectSpotify() {
-  window.clearInterval(pollTimer);
+  authRequestId += 1;
+  tokenRefreshPromise = undefined;
+  appRequestId += 1;
+  spotifySdkRequestId += 1;
+  playlistLoadId += 1;
+  window.onSpotifyWebPlaybackSDKReady = null;
+  playbackRequestId += 1;
+  playbackAbortController?.abort();
+  playbackAbortController = undefined;
+  pollRequestId += 1;
+  seekRequestId += 1;
+  toggleRequestId += 1;
+  if (machines.transport === 'toggling') setState('transport', 'idle');
+  stopProgressPolling();
+  const previousPlayer = player;
+  player = null;
+  playerDeviceId = '';
+  setState('spotify', 'disconnected');
+  setState('view', 'connect');
+  renderView();
+  if (machines.metadata === 'open') closeTrackMetadata(false);
   try {
-    await player?.pause();
+    await previousPlayer?.pause();
   } catch {
     // Continue sign-out if playback is already paused or the SDK disconnected.
   }
   try {
-    await player?.disconnect();
+    await previousPlayer?.disconnect();
   } catch {
     // Continue sign-out if the SDK has already disconnected.
   }
-  player = null;
-  playerDeviceId = '';
+  if (machines.round !== 'empty') setState('round', 'empty');
+  if (machines.track !== 'idle') setState('track', 'idle');
+  if (machines.answer !== 'hidden') setState('answer', 'hidden');
+  if (machines.selection !== 'loading') {
+    if (machines.selection === 'building') setState('selection', 'ready');
+    setState('selection', 'idle');
+  }
+  if (machines.selection === 'loading') setState('selection', 'idle');
+  elements.playlistList.replaceChildren();
+  elements.startRoundButton.disabled = true;
+  elements.startButton.disabled = true;
+  elements.revealButton.disabled = true;
+  elements.roundPlaylists.textContent = '—';
+  elements.roundCount.textContent = '—';
+  elements.trackPosition.textContent = 'READY WHEN YOU ARE';
+  elements.playerMessage.textContent = '';
+  setText(elements.trackState, 'Choose playlists to begin');
+  setText(elements.playerHeading, 'The floor is yours.');
+  setDeviceStatus('Disconnected', 'disconnected');
+  if (machines.seek !== 'idle') setState('seek', 'idle');
+  if (machines.metadata !== 'closed') setState('metadata', 'closed');
+  if (machines.metadataFocus !== 'none') setState('metadataFocus', 'none');
+  if (machines.transport !== 'idle') setState('transport', 'idle');
+  if (machines.polling !== 'stopped') setState('polling', 'stopped');
+  currentPlaylist = null;
+  playlistManifest = [];
+  shuffledTracks = [];
+  currentTrack = null;
+  nextTrackIndex = 0;
+  lastTrackPosition = 0;
+  lastTrackDuration = 0;
+  lastPlaybackObservationAt = 0;
+  setState('observation', 'unseen');
+  resetPlayerPresentation();
+  updateRoundUi();
+  setConnectMessage('');
+  renderView();
   clearTokens();
   clearOAuthAttempt();
   window.location.replace(redirectUri);
