@@ -9,6 +9,11 @@
       "id": "hitster-sweden",
       "title": "HITSTER - Sweden",
       "file": "hitster-sweden.json"
+    },
+    {
+      "id": "svensktoppen-ettor",
+      "title": "Svensktoppen #1",
+      "file": "svensktoppen-ettor.json"
     }
   ]
 }
