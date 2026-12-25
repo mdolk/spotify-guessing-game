@@ -86,7 +86,7 @@ elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
 elements.connectForm.addEventListener('submit', connectToSpotify);
 elements.copyRedirect.addEventListener('click', copyRedirectUri);
 elements.playlistList.addEventListener('change', updatePlaylistSelection);
-elements.validatedYearsOnly.addEventListener('change', updatePlaylistHelp);
+elements.validatedYearsOnly.addEventListener('change', () => updatePlaylistHelp());
 elements.startRoundButton.addEventListener('click', startSelectedRound);
 elements.backToSelection.addEventListener('click', returnToPlaylistSelection);
 elements.startButton.addEventListener('click', startNextSong);
