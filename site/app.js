@@ -19,11 +19,15 @@ const elements = {
   connectMessage: document.querySelector('#connect-message'),
   redirectUri: document.querySelector('#redirect-uri'),
   copyRedirect: document.querySelector('#copy-redirect'),
+  selectionView: document.querySelector('#selection-view'),
+  playlistList: document.querySelector('#playlist-list'),
+  startRoundButton: document.querySelector('#start-round-button'),
   gameView: document.querySelector('#game-view'),
   signOut: document.querySelector('#sign-out-button'),
-  playlistSelect: document.querySelector('#playlist-select'),
+  backToSelection: document.querySelector('#back-to-selection'),
   validatedYearsOnly: document.querySelector('#validated-years-only'),
   playlistHelp: document.querySelector('#playlist-help'),
+  roundPlaylists: document.querySelector('#round-playlists'),
   roundCount: document.querySelector('#round-count'),
   deviceStatus: document.querySelector('#device-status'),
   trackPosition: document.querySelector('#track-position'),
@@ -54,9 +58,9 @@ let player;
 let playerDeviceId = '';
 let pollTimer;
 let currentPlaylist = null;
+let playlistManifest = [];
 let shuffledTracks = [];
 let playlistLoadId = 0;
-let roundFilterUpdateId = 0;
 let nextTrackIndex = 0;
 let currentTrack = null;
 let hasSeenCurrentTrack = false;
@@ -70,13 +74,16 @@ let lastPlaybackObservationAt = 0;
 let trackIsPlaying = false;
 let isSeeking = false;
 let isSeekPending = false;
+let isBuildingRound = false;
 
 elements.redirectUri.textContent = redirectUri;
 elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
 elements.connectForm.addEventListener('submit', connectToSpotify);
 elements.copyRedirect.addEventListener('click', copyRedirectUri);
-elements.playlistSelect.addEventListener('change', selectPlaylist);
-elements.validatedYearsOnly.addEventListener('change', applyYearFilterToCurrentRound);
+elements.playlistList.addEventListener('change', updatePlaylistSelection);
+elements.validatedYearsOnly.addEventListener('change', updatePlaylistHelp);
+elements.startRoundButton.addEventListener('click', startSelectedRound);
+elements.backToSelection.addEventListener('click', returnToPlaylistSelection);
 elements.startButton.addEventListener('click', startNextSong);
 elements.pauseButton.addEventListener('click', toggleCurrentTrack);
 elements.seekSlider.addEventListener('input', previewSeekPosition);
@@ -104,50 +111,32 @@ function tracksForCurrentFilter(tracks) {
     : [...tracks];
 }
 
-function updatePlaylistHelp() {
-  if (!currentPlaylist) {
-    setText(elements.playlistHelp, 'Choose a playlist to shuffle a new round.');
-    return;
+function updatePlaylistHelp(message) {
+  const selected = getSelectedPlaylists();
+  if (message) {
+    setText(elements.playlistHelp, message);
+  } else if (selected.length === 0) {
+    setText(elements.playlistHelp, 'Choose at least one playlist to begin.');
+  } else {
+    const years = selected.flatMap(item => [item.firstYear, item.lastYear]).filter(Number.isInteger);
+    const yearRange = years.length ? ` · ${Math.min(...years)}–${Math.max(...years)}` : '';
+    setText(elements.playlistHelp, `${selected.length} playlist${selected.length === 1 ? '' : 's'} selected${yearRange}`);
   }
-  const verifiedCount = currentPlaylist.tracks.filter(track => Number.isInteger(track.firstReleaseYear)).length;
-  setText(elements.playlistHelp, elements.validatedYearsOnly.checked
-    ? `${verifiedCount} of ${currentPlaylist.tracks.length} songs have a validated release year.`
-    : `${currentPlaylist.tracks.length} songs available; unverified years are labeled when revealed.`);
+  elements.startRoundButton.disabled = selected.length === 0 || isBuildingRound;
+  elements.playlistList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
+    checkbox.disabled = isBuildingRound;
+  });
 }
 
-async function applyYearFilterToCurrentRound() {
-  if (!currentPlaylist) return;
+function getSelectedPlaylists() {
+  const selectedIds = new Set(
+    [...elements.playlistList.querySelectorAll('input[type="checkbox"]:checked')].map(checkbox => checkbox.value),
+  );
+  return playlistManifest.filter(item => selectedIds.has(item.id));
+}
 
-  const thisUpdateId = ++roundFilterUpdateId;
-  const playlistAtStart = currentPlaylist;
-  const thisPlaylistLoadId = playlistLoadId;
-  window.clearInterval(pollTimer);
-  if (currentTrack && !trackEnded) {
-    try { await player?.pause(); } catch { /* The track may already be paused. */ }
-  }
-  if (thisUpdateId !== roundFilterUpdateId || thisPlaylistLoadId !== playlistLoadId || playlistAtStart !== currentPlaylist) return;
-
-  shuffledTracks = shuffle(tracksForCurrentFilter(currentPlaylist.tracks));
-  nextTrackIndex = 0;
-  currentTrack = null;
-  hasSeenCurrentTrack = false;
-  lastTrackPosition = 0;
-  lastTrackDuration = 0;
-  lastPlaybackObservationAt = 0;
-  trackIsPlaying = false;
-  trackEnded = false;
-  isFinishingTrack = false;
-  resetPlayerPresentation();
+function updatePlaylistSelection() {
   updatePlaylistHelp();
-
-  if (shuffledTracks.length === 0) {
-    setPlayerMessage('This playlist has no songs with a validated release year. Turn off the filter to play all songs.');
-  } else {
-    setPlayerMessage(elements.validatedYearsOnly.checked
-      ? 'Filtered round shuffled. Start the first verified song when you’re ready.'
-      : 'Full playlist shuffled. Start the first track when you’re ready.');
-  }
-  updateRoundUi();
 }
 
 async function copyRedirectUri() {
@@ -304,15 +293,19 @@ function clearTokens() {
 
 async function showGame() {
   elements.connectView.classList.add('hidden');
-  elements.gameView.classList.remove('hidden');
   elements.signOut.classList.remove('hidden');
   setConnectMessage('');
   await loadPlaylistManifest();
+  elements.selectionView.classList.remove('hidden');
   await loadSpotifyPlayer();
 }
 
 async function loadPlaylistManifest() {
-  elements.playlistSelect.disabled = true;
+  elements.playlistList.replaceChildren(Object.assign(document.createElement('p'), {
+    className: 'playlist-loading',
+    textContent: 'Loading playlists…',
+  }));
+  elements.startRoundButton.disabled = true;
   try {
     const manifestUrl = new URL('playlists/index.json', appBase);
     const response = await fetch(manifestUrl);
@@ -322,37 +315,91 @@ async function loadPlaylistManifest() {
       throw new Error('Add at least one playlist to playlists/index.json.');
     }
 
-    elements.playlistSelect.replaceChildren(new Option('Choose a playlist…', ''));
-    let addedCount = 0;
-    for (const item of manifest.playlists) {
-      if (!item || typeof item.id !== 'string' || typeof item.title !== 'string' || typeof item.file !== 'string') continue;
-      const option = new Option(item.title, item.id);
-      option.dataset.file = item.file;
-      elements.playlistSelect.add(option);
-      addedCount += 1;
+    playlistManifest = manifest.playlists.filter((item) => (
+      item && typeof item.id === 'string' && item.id && typeof item.title === 'string' && item.title
+      && typeof item.file === 'string' && item.file
+      && Number.isInteger(item.songCount) && item.songCount > 0
+      && (item.firstYear === null || Number.isInteger(item.firstYear))
+      && (item.lastYear === null || Number.isInteger(item.lastYear))
+      && ((item.firstYear === null && item.lastYear === null)
+        || (Number.isInteger(item.firstYear) && Number.isInteger(item.lastYear) && item.firstYear <= item.lastYear))
+    ));
+    if (playlistManifest.length === 0) throw new Error('No valid playlist entries were found in playlists/index.json.');
+
+    elements.playlistList.replaceChildren();
+    for (const item of playlistManifest) {
+      const label = document.createElement('label');
+      label.className = 'playlist-option';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = item.id;
+      checkbox.setAttribute('aria-label', `Include ${item.title}`);
+      const details = document.createElement('span');
+      details.className = 'playlist-option-details';
+      const title = document.createElement('strong');
+      title.textContent = item.title;
+      const summary = document.createElement('small');
+      summary.textContent = `${item.songCount} ${item.songCount === 1 ? 'song' : 'songs'}${Number.isInteger(item.firstYear) && Number.isInteger(item.lastYear) ? ` · ${item.firstYear}–${item.lastYear}` : ''}`;
+      details.append(title, summary);
+      label.append(checkbox, details);
+      elements.playlistList.append(label);
     }
-    if (addedCount === 0) throw new Error('No valid playlist entries were found in playlists/index.json.');
-    elements.playlistSelect.disabled = false;
-    setText(elements.playlistHelp, 'Choose a playlist to shuffle a new round.');
+    updatePlaylistHelp();
   } catch (error) {
-    setText(elements.playlistHelp, error.message || 'Could not load playlists.');
-    setPlayerMessage('Playlist files must be available at this site’s /playlists/ path.');
+    playlistManifest = [];
+    const errorMessage = document.createElement('p');
+    errorMessage.className = 'playlist-loading is-error';
+    errorMessage.textContent = error.message || 'Could not load playlists.';
+    elements.playlistList.replaceChildren(errorMessage);
+    updatePlaylistHelp(error.message || 'Could not load playlists.');
   }
 }
 
-async function selectPlaylist() {
+async function startSelectedRound() {
+  const selectedPlaylists = getSelectedPlaylists();
+  if (!selectedPlaylists.length || isBuildingRound) return;
+
   const thisLoadId = ++playlistLoadId;
-  roundFilterUpdateId += 1;
-  const selected = elements.playlistSelect.selectedOptions[0];
-  if (!selected?.dataset.file) {
+  isBuildingRound = true;
+  updatePlaylistHelp('Preparing your playlist mix…');
+  window.clearInterval(pollTimer);
+  let roundBuildError = '';
+
+  try {
     if (currentTrack && !trackEnded) {
       try { await player?.pause(); } catch { /* The player may already be paused. */ }
     }
-    window.clearInterval(pollTimer);
-    currentPlaylist = null;
-    shuffledTracks = [];
+
+    const playlists = await Promise.all(selectedPlaylists.map(async (item) => {
+      const playlistsBase = new URL('playlists/', appBase);
+      const playlistUrl = new URL(item.file, playlistsBase);
+      if (playlistUrl.origin !== appBase.origin || !playlistUrl.pathname.startsWith(playlistsBase.pathname)) {
+        throw new Error(`Playlist file for “${item.title}” must be within the playlists folder.`);
+      }
+      const response = await fetch(playlistUrl);
+      if (!response.ok) throw new Error(`Playlist “${item.title}” returned HTTP ${response.status}.`);
+      return decodePlaylistFile(await response.json());
+    }));
+    if (thisLoadId !== playlistLoadId) return;
+
+    const uniqueTracks = new Map();
+    for (const playlist of playlists) {
+      for (const track of validateTracks(playlist.tracks)) {
+        if (!uniqueTracks.has(track.uri)) uniqueTracks.set(track.uri, track);
+      }
+    }
+    const tracks = [...uniqueTracks.values()];
+    const tracksInRound = tracksForCurrentFilter(tracks);
+    if (tracksInRound.length === 0) {
+      throw new Error('None of the selected songs have a validated year. Turn off the year filter to include them.');
+    }
+    const playlistTitles = selectedPlaylists.map(item => item.title);
+    currentPlaylist = { ids: selectedPlaylists.map(item => item.id), title: playlistTitles.join(', '), tracks };
+    setText(elements.roundPlaylists, playlistTitles.join(' · '));
+    shuffledTracks = shuffle(tracksInRound);
     nextTrackIndex = 0;
     currentTrack = null;
+    hasSeenCurrentTrack = false;
     lastTrackPosition = 0;
     lastTrackDuration = 0;
     lastPlaybackObservationAt = 0;
@@ -360,53 +407,31 @@ async function selectPlaylist() {
     trackEnded = false;
     isFinishingTrack = false;
     resetPlayerPresentation();
-    updatePlaylistHelp();
-    updateRoundUi();
-    return;
-  }
-
-  try {
-    const playlistsBase = new URL('playlists/', appBase);
-    const playlistUrl = new URL(selected.dataset.file, playlistsBase);
-    if (playlistUrl.origin !== appBase.origin || !playlistUrl.pathname.startsWith(playlistsBase.pathname)) {
-      throw new Error('Playlist file must be within the playlists folder.');
-    }
-    const response = await fetch(playlistUrl);
-    if (!response.ok) throw new Error(`Playlist returned HTTP ${response.status}.`);
-    const playlistFile = await response.json();
-    const playlist = await decodePlaylistFile(playlistFile);
-    const tracks = validateTracks(playlist.tracks);
-    if (tracks.length === 0) throw new Error('This playlist does not contain any tracks.');
-    if (thisLoadId !== playlistLoadId) return;
-
-    const tracksInRound = tracksForCurrentFilter(tracks);
-
-    if (currentTrack && !trackEnded) {
-      try { await player?.pause(); } catch { /* The player may already be paused. */ }
-    }
-    window.clearInterval(pollTimer);
-    currentPlaylist = { id: selected.value, title: playlist.title || selected.textContent, tracks };
-    shuffledTracks = shuffle(tracksInRound);
-    nextTrackIndex = 0;
-    currentTrack = null;
-    hasSeenCurrentTrack = false;
-    lastTrackPosition = 0;
-    lastTrackDuration = 0;
-    trackIsPlaying = false;
-    trackEnded = false;
-    resetPlayerPresentation();
-    updatePlaylistHelp();
-    setPlayerMessage(elements.validatedYearsOnly.checked
-      ? (tracksInRound.length
-        ? 'Playlist filtered to songs with validated years. Start the first track when you’re ready.'
-        : 'No songs have a validated release year in this playlist. Turn off the filter to play all songs.')
-      : 'Playlist shuffled. Start the first track when you’re ready.');
+    elements.selectionView.classList.add('hidden');
+    elements.gameView.classList.remove('hidden');
+    setPlayerMessage(`Shuffled ${tracksInRound.length} unique song${tracksInRound.length === 1 ? '' : 's'} from ${selectedPlaylists.length} playlist${selectedPlaylists.length === 1 ? '' : 's'}.`);
     updateRoundUi();
   } catch (error) {
-    if (thisLoadId !== playlistLoadId) return;
-    if (currentPlaylist?.id) elements.playlistSelect.value = currentPlaylist.id;
-    setText(elements.playlistHelp, error.message || 'Could not load this playlist.');
+    if (thisLoadId === playlistLoadId) roundBuildError = error.message || 'Could not prepare this round.';
+  } finally {
+    if (thisLoadId === playlistLoadId) {
+      isBuildingRound = false;
+      updatePlaylistHelp(roundBuildError);
+    }
   }
+}
+
+async function returnToPlaylistSelection() {
+  ++playlistLoadId;
+  window.clearInterval(pollTimer);
+  if (currentTrack && !trackEnded) {
+    try { await player?.pause(); } catch { /* The player may already be paused. */ }
+  }
+  trackIsPlaying = false;
+  elements.gameView.classList.add('hidden');
+  elements.selectionView.classList.remove('hidden');
+  updateTransportControls();
+  updatePlaylistHelp();
 }
 
 function validateTracks(value) {
@@ -507,7 +532,7 @@ function updateRoundUi() {
   elements.startButton.disabled = !currentPlaylist || isStartingTrack || (nextTrackIndex >= total && !trackEnded);
 
   if (!currentPlaylist) {
-    setText(elements.startButton, 'Choose a playlist →');
+    setText(elements.startButton, 'Choose playlists →');
     elements.startButton.disabled = true;
     setText(elements.trackPosition, 'READY WHEN YOU ARE');
     return;
@@ -585,7 +610,7 @@ function createSpotifyPlayer() {
   player.addListener('ready', ({ device_id: deviceId }) => {
     playerDeviceId = deviceId;
     setDeviceStatus('Browser player ready', true);
-    setPlayerMessage('Connected. Pick a playlist and start the first track.');
+    setPlayerMessage('Connected. Choose your playlist mix and start the first track.');
     updateRoundUi();
   });
   player.addListener('not_ready', () => {
@@ -720,6 +745,7 @@ async function startNextSong() {
 
   const track = shuffledTracks[nextTrackIndex];
   isStartingTrack = true;
+  elements.backToSelection.disabled = true;
   isFinishingTrack = false;
   trackEnded = false;
   currentTrack = track;
@@ -763,6 +789,7 @@ async function startNextSong() {
     updateRoundUi();
   } finally {
     isStartingTrack = false;
+    elements.backToSelection.disabled = false;
     updateRoundUi();
   }
 }
@@ -907,7 +934,7 @@ function resetPlayerPresentation() {
   setText(elements.elapsedTime, '0:00');
   setText(elements.durationTime, '0:00');
   if (!currentTrack) {
-    setText(elements.trackState, 'Choose a playlist to begin');
+    setText(elements.trackState, 'Choose playlists to begin');
     setText(elements.playerHeading, 'The floor is yours.');
     setText(elements.trackPosition, 'READY WHEN YOU ARE');
   }

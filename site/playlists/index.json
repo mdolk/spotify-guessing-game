@@ -3,17 +3,26 @@
     {
       "id": "sample",
       "title": "Sample round",
-      "file": "sample.json"
+      "file": "sample.json",
+      "songCount": 3,
+      "firstYear": 1969,
+      "lastYear": 1982
     },
     {
       "id": "hitster-sweden",
       "title": "HITSTER - Sweden",
-      "file": "hitster-sweden.json"
+      "file": "hitster-sweden.json",
+      "songCount": 308,
+      "firstYear": 1939,
+      "lastYear": 2024
     },
     {
       "id": "svensktoppen-ettor",
       "title": "Svensktoppen #1",
-      "file": "svensktoppen-ettor.json"
+      "file": "svensktoppen-ettor.json",
+      "songCount": 237,
+      "firstYear": 1962,
+      "lastYear": 2026
     }
   ]
 }

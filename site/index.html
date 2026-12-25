@@ -48,24 +48,41 @@
         <p class="notice-line" id="connect-message" role="status" aria-live="polite"></p>
       </section>
 
+      <section class="selection-view hidden" id="selection-view" aria-labelledby="selection-title">
+        <div class="selection-card panel">
+          <div class="section-index">02 <span>— BUILD YOUR MIX</span></div>
+          <div class="selection-heading">
+            <div>
+              <h2 id="selection-title">Choose your playlists.</h2>
+              <p class="muted">Pick one or more. We’ll shuffle their songs together for a new round.</p>
+            </div>
+            <label class="year-filter" for="validated-years-only">
+              <input id="validated-years-only" type="checkbox" checked>
+              <span class="year-filter-copy">
+                <strong>Only validated years</strong>
+                <small>Skip songs without a confirmed release year</small>
+              </span>
+            </label>
+          </div>
+          <fieldset class="playlist-list" id="playlist-list" aria-describedby="playlist-help">
+            <legend class="sr-only">Choose one or more playlists</legend>
+            <p class="playlist-loading">Loading playlists…</p>
+          </fieldset>
+          <div class="selection-footer">
+            <p class="field-help" id="playlist-help" role="status" aria-live="polite">Choose at least one playlist to begin.</p>
+            <button class="button button-primary" id="start-round-button" type="button" disabled>Start round <span aria-hidden="true">→</span></button>
+          </div>
+        </div>
+      </section>
+
       <section class="game-layout hidden" id="game-view" aria-label="Music guessing game">
         <aside class="sidebar panel">
-          <div class="section-index">02 <span>— PICK A ROUND</span></div>
-          <label class="select-label" for="playlist-select">Playlist</label>
-          <div class="select-wrap">
-            <select id="playlist-select" disabled aria-describedby="playlist-help">
-              <option>Loading playlists…</option>
-            </select>
-            <span class="select-chevron" aria-hidden="true">⌄</span>
+          <div class="section-index">03 <span>— ROUND DETAILS</span></div>
+          <div class="round-meta round-playlist-meta">
+            <span class="meta-label">PLAYLIST MIX</span>
+            <strong id="round-playlists">—</strong>
           </div>
-          <label class="year-filter" for="validated-years-only">
-            <input id="validated-years-only" type="checkbox" checked>
-            <span class="year-filter-copy">
-              <strong>Only validated years</strong>
-              <small>Skip songs without a confirmed release year</small>
-            </span>
-          </label>
-          <p class="field-help" id="playlist-help">Choose a playlist to shuffle a new round.</p>
+          <button class="button button-quiet change-playlists-button" id="back-to-selection" type="button">Choose playlists <span aria-hidden="true">↗</span></button>
           <div class="sidebar-divider"></div>
           <div class="round-meta">
             <span class="meta-label">ROUND</span>
@@ -80,14 +97,14 @@
 
         <section class="player-card panel" aria-labelledby="player-heading">
           <div class="player-topline">
-            <div class="section-index">03 <span>— LISTEN UP</span></div>
+            <div class="section-index">04 <span>— LISTEN UP</span></div>
             <span class="track-position" id="track-position">READY WHEN YOU ARE</span>
           </div>
 
           <div class="now-playing">
             <div class="answer-stage">
               <div class="answer-placeholder" id="answer-placeholder">
-                <p class="track-state" id="track-state" aria-live="polite">Choose a playlist to begin</p>
+                <p class="track-state" id="track-state" aria-live="polite">Choose playlists to begin</p>
                 <h2 id="player-heading">The floor is yours.</h2>
                 <span class="question-mark" aria-hidden="true">?</span>
               </div>
@@ -113,7 +130,7 @@
           </div>
 
           <div class="player-actions">
-            <button class="button button-primary start-button" id="start-button" type="button" disabled>Choose a playlist <span aria-hidden="true">→</span></button>
+            <button class="button button-primary start-button" id="start-button" type="button" disabled>Choose playlists <span aria-hidden="true">→</span></button>
             <button class="button button-quiet hidden" id="reveal-button" type="button">Reveal answer <span aria-hidden="true">✦</span></button>
           </div>
           <p class="player-message" id="player-message" role="status" aria-live="polite"></p>
