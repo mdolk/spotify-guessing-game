@@ -114,6 +114,9 @@
                 <span class="answer-year" id="answer-year"></span>
                 <span class="answer-artist" id="answer-artist"></span>
                 <p class="answer-trivia" id="answer-trivia"></p>
+                <button class="metadata-toggle hidden" id="metadata-toggle" type="button" aria-haspopup="dialog" aria-controls="track-metadata-dialog">
+                  Sources &amp; details <span aria-hidden="true">↗</span>
+                </button>
               </div>
             </div>
           </div>
@@ -136,6 +139,17 @@
           <p class="player-message" id="player-message" role="status" aria-live="polite"></p>
         </section>
       </section>
+
+      <dialog class="metadata-dialog" id="track-metadata-dialog" aria-labelledby="metadata-dialog-title">
+        <div class="metadata-dialog-header">
+          <div>
+            <p class="metadata-dialog-eyebrow">TRACK INFORMATION</p>
+            <h2 id="metadata-dialog-title">Sources &amp; details</h2>
+          </div>
+          <button class="metadata-close" id="metadata-close" type="button" aria-label="Close sources and details">×</button>
+        </div>
+        <dl class="metadata-list" id="metadata-list"></dl>
+      </dialog>
 
       <footer class="footer"><span>MADE FOR FRIENDS, NOT SKIP BUTTONS.</span><span>POWERED BY SPOTIFY</span></footer>
     </main>

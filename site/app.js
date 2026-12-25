@@ -40,6 +40,10 @@ const elements = {
   answerYear: document.querySelector('#answer-year'),
   answerArtist: document.querySelector('#answer-artist'),
   answerTrivia: document.querySelector('#answer-trivia'),
+  metadataToggle: document.querySelector('#metadata-toggle'),
+  metadataDialog: document.querySelector('#track-metadata-dialog'),
+  metadataClose: document.querySelector('#metadata-close'),
+  metadataList: document.querySelector('#metadata-list'),
   seekSlider: document.querySelector('#seek-slider'),
   elapsedTime: document.querySelector('#elapsed-time'),
   durationTime: document.querySelector('#duration-time'),
@@ -75,6 +79,7 @@ let trackIsPlaying = false;
 let isSeeking = false;
 let isSeekPending = false;
 let isBuildingRound = false;
+let restoreMetadataFocus = false;
 
 elements.redirectUri.textContent = redirectUri;
 elements.clientId.value = localStorage.getItem(CLIENT_ID_KEY) || '';
@@ -90,6 +95,9 @@ elements.seekSlider.addEventListener('input', previewSeekPosition);
 elements.seekSlider.addEventListener('change', seekToSelectedPosition);
 elements.seekSlider.addEventListener('blur', cancelSeekPreview);
 elements.revealButton.addEventListener('click', handleRevealOrNext);
+elements.metadataToggle.addEventListener('click', showTrackMetadata);
+elements.metadataClose.addEventListener('click', () => closeTrackMetadata());
+elements.metadataDialog.addEventListener('close', handleTrackMetadataClose);
 elements.signOut.addEventListener('click', disconnectSpotify);
 
 function setText(element, value) {
@@ -423,6 +431,7 @@ async function startSelectedRound() {
 
 async function returnToPlaylistSelection() {
   ++playlistLoadId;
+  closeTrackMetadata(false);
   window.clearInterval(pollTimer);
   if (currentTrack && !trackEnded) {
     try { await player?.pause(); } catch { /* The player may already be paused. */ }
@@ -906,12 +915,83 @@ function revealAnswer() {
     : 'Year unverified');
   setText(elements.answerArtist, currentTrack.artist);
   setText(elements.answerTrivia, currentTrack.trivia);
+  const hasMetadata = [
+    currentTrack.firstReleaseYearSourceUrl,
+    currentTrack.releaseYearEvidence,
+    currentTrack.triviaSource,
+    currentTrack.triviaSourceUrl,
+  ].some(value => typeof value === 'string' && value.trim());
+  elements.metadataToggle.classList.toggle('hidden', !hasMetadata);
   elements.answer.classList.remove('hidden');
   elements.answerPlaceholder.classList.add('hidden');
   updateRoundUi();
 }
 
+function showTrackMetadata() {
+  if (!answerRevealed || !currentTrack) return;
+
+  const fields = [
+    ['Release-year source', currentTrack.firstReleaseYearSourceUrl, true],
+    ['Release-year evidence', currentTrack.releaseYearEvidence, false],
+    ['Trivia source', currentTrack.triviaSource, false],
+    ['Trivia source URL', currentTrack.triviaSourceUrl, true],
+  ];
+  elements.metadataList.replaceChildren();
+  fields.forEach(([label, value, isUrl]) => {
+    if (typeof value !== 'string' || !value.trim()) return;
+    appendMetadataField(label, value.trim(), isUrl);
+  });
+  if (!elements.metadataList.childElementCount || elements.metadataDialog.open) return;
+
+  restoreMetadataFocus = true;
+  elements.metadataDialog.showModal();
+  elements.metadataClose.focus();
+}
+
+function appendMetadataField(label, value, isUrl) {
+  const term = document.createElement('dt');
+  term.textContent = label;
+  const description = document.createElement('dd');
+  if (isUrl && isSafeMetadataUrl(value)) {
+    const link = document.createElement('a');
+    link.href = value;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = value;
+    description.append(link);
+  } else {
+    description.textContent = value;
+  }
+  elements.metadataList.append(term, description);
+}
+
+function isSafeMetadataUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function closeTrackMetadata(shouldRestoreFocus = true) {
+  restoreMetadataFocus = shouldRestoreFocus;
+  if (elements.metadataDialog.open) {
+    elements.metadataDialog.close();
+  } else {
+    restoreMetadataFocus = false;
+  }
+}
+
+function handleTrackMetadataClose() {
+  if (restoreMetadataFocus && answerRevealed && !elements.metadataToggle.classList.contains('hidden')) {
+    elements.metadataToggle.focus();
+  }
+  restoreMetadataFocus = false;
+}
+
 function resetPlayerPresentation() {
+  closeTrackMetadata(false);
   answerRevealed = false;
   isSeeking = false;
   isSeekPending = false;
@@ -919,6 +999,8 @@ function resetPlayerPresentation() {
   elements.answerYear.textContent = '';
   elements.answerArtist.textContent = '';
   elements.answerTrivia.textContent = '';
+  elements.metadataToggle.classList.add('hidden');
+  elements.metadataList.replaceChildren();
   elements.answerPlaceholder.classList.remove('hidden');
   elements.answer.classList.add('hidden');
   elements.revealButton.classList.add('hidden');
