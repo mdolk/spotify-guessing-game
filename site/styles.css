@@ -144,7 +144,7 @@ input::placeholder { color: #6f6e67; }
 .answer-title, .answer-year { color: var(--text); font-family: var(--serif); font-size: clamp(30px, 4.5vw, 42px); font-weight: 600; line-height: 1.12; letter-spacing: -.025em; }
 .answer-title { max-width: 100%; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .answer-artist { color: var(--muted); font-size: clamp(16px, 2.2vw, 20px); }
-.answer-trivia { max-width: 420px; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; margin: 2px 0 0; color: #c0bdb3; font-size: clamp(11px, 1.5vw, 13px); line-height: 1.5; }
+.answer-trivia { max-width: 420px; max-height: 96px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; margin: 2px 0 0; padding: 0 5px; color: #c0bdb3; font-size: clamp(11px, 1.5vw, 13px); line-height: 1.5; scrollbar-color: rgba(213,241,110,.55) rgba(255,255,255,.08); scrollbar-width: thin; }
 .metadata-toggle { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; padding: 4px 0; border: 0; border-bottom: 1px dotted rgba(255,255,255,.28); background: transparent; color: #9a9991; cursor: pointer; font-size: 10px; transition: color .16s ease, border-color .16s ease; }
 .metadata-toggle:hover { border-color: var(--accent); color: var(--accent); }
 .metadata-toggle:focus-visible, .metadata-close:focus-visible, .metadata-list a:focus-visible { outline: 2px solid rgba(213,241,110,.75); outline-offset: 3px; }
